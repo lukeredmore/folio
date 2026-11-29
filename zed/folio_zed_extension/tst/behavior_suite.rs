@@ -166,9 +166,20 @@ fn test_zed_mod_session_matches_shared_fold_reveal_specs() {
     for case in &cases {
         let id = &case["id"];
         let (input_text, cursor_byte) = split_cursor(&case["input"]);
+        let expected_revealed: usize = case["expected_revealed_count"].parse().unwrap();
         let expected_folded_min: usize = case["expected_folded_min"].parse().unwrap();
 
+        let all_folded_frame = session.evaluate_buffer(&input_text, usize::MAX..usize::MAX);
         let frame = session.evaluate_buffer(&input_text, cursor_byte..cursor_byte);
+        let revealed_count = all_folded_frame
+            .folds
+            .len()
+            .saturating_sub(frame.folds.len());
+
+        assert_eq!(
+            revealed_count, expected_revealed,
+            "Zed Extension case {id}: expected {expected_revealed} revealed spans, got {revealed_count}"
+        );
         assert!(
             frame.folds.len() >= expected_folded_min,
             "Zed Extension case {id}: expected >= {expected_folded_min} folds, got {}",

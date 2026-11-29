@@ -1,177 +1,90 @@
-use super::block_handlers::{
-    handle_code_fence_line, handle_math_or_hr_or_heading, try_handle_setext_heading,
-};
-use super::block_scanner::{
-    is_closing_code_fence, parse_atx_heading_line, parse_opening_code_fence,
-};
-use super::inline_scanner::scan_inline_spans;
-use super::tables::{
-    handle_blockquote_or_table, is_gfm_table_candidate_line, is_gfm_table_delimiter_row,
+use super::cst_parser::parse_markdown_syntax;
+use super::line_index::{LineIndex, DEFAULT_MAX_STYLED_LINE_UTF16_LEN};
+use super::syntax::{
+    MarkdownSyntaxDocument, SyntaxBlock, SyntaxBlockKind, SyntaxInline, SyntaxInlineKind,
+    SyntaxSubLine,
 };
 use super::types::{
-    MarkdownAnalysis, MarkdownBlockDecoration, MarkdownBlockDecorationKind, OutlineHeadingItem,
-    SyntaxFoldSpan, SyntaxTokenKind,
+    HtmlInlineTagKind, MarkdownAnalysis, MarkdownBlockDecoration, MarkdownBlockDecorationKind,
+    OutlineHeadingItem, SyntaxFoldSpan, SyntaxTokenKind, TaskCheckboxSpan,
 };
 
-pub(crate) struct BlockScanState {
-    pub in_code_fence: bool,
-    pub fence_marker_char: u8,
-    pub fence_marker_len: usize,
-    pub current_fence_lang: String,
-    pub fence_start_offset: usize,
-    pub fence_start_line: usize,
-    pub fence_lines: Vec<String>,
-    pub fence_active: bool,
-    pub in_svg_block: bool,
-    pub svg_block_start_offset: usize,
-    pub svg_block_start_line: usize,
-    pub svg_block_lines: Vec<String>,
-    pub svg_block_active: bool,
-    pub in_math_block: bool,
-    pub math_block_start_offset: usize,
-    pub math_block_start_line: usize,
-    pub math_block_lines: Vec<String>,
-    pub math_block_active: bool,
-    pub math_block_open_span_index: Option<usize>,
-    pub in_table: bool,
-    pub table_seen_separator: bool,
+struct ProjectionCtx<'a> {
+    text: &'a str,
+    doc: &'a MarkdownSyntaxDocument,
+    raw_line_active: Vec<bool>,
+    line_active: Vec<bool>,
+    focus_mode: bool,
+    is_dark: bool,
 }
 
-impl Default for BlockScanState {
-    fn default() -> Self {
-        Self {
-            in_code_fence: false,
-            fence_marker_char: b'`',
-            fence_marker_len: 0,
-            current_fence_lang: String::new(),
-            fence_start_offset: 0,
-            fence_start_line: 1,
-            fence_lines: Vec::new(),
-            fence_active: false,
-            in_svg_block: false,
-            svg_block_start_offset: 0,
-            svg_block_start_line: 1,
-            svg_block_lines: Vec::new(),
-            svg_block_active: false,
-            in_math_block: false,
-            math_block_start_offset: 0,
-            math_block_start_line: 1,
-            math_block_lines: Vec::new(),
-            math_block_active: false,
-            math_block_open_span_index: None,
-            in_table: false,
-            table_seen_separator: false,
+impl<'a> ProjectionCtx<'a> {
+    fn new(
+        text: &'a str,
+        doc: &'a MarkdownSyntaxDocument,
+        cursor_byte_offset: usize,
+        focus_mode: bool,
+        pretty_mode: bool,
+        is_dark: bool,
+    ) -> Self {
+        let count = doc.line_index.line_count();
+        let mut raw_line_active = vec![false; count + 2];
+        let mut line_active = vec![false; count + 2];
+
+        for info in doc.line_index.lines() {
+            let raw = cursor_byte_offset >= info.byte_range.start
+                && cursor_byte_offset <= info.content_byte_range.end;
+            raw_line_active[info.line_number as usize] = raw;
+            line_active[info.line_number as usize] = raw || !pretty_mode;
         }
-    }
-}
 
-pub(crate) struct LineContext<'a> {
-    pub content_line: &'a str,
-    pub next_content_line: &'a str,
-    pub line_start: usize,
-    pub line_end: usize,
-    pub content_end: usize,
-    pub line_number: usize,
-    pub effective_active: bool,
-    pub dim_factor: f64,
-    pub focus_mode: bool,
-    pub is_dark: bool,
-}
-
-fn update_table_state(
-    state: &mut BlockScanState,
-    content_line: &str,
-    next_content_line: &str,
-) -> bool {
-    let trimmed = content_line.trim();
-    let is_table_start = !state.in_table
-        && is_gfm_table_candidate_line(content_line)
-        && !is_gfm_table_delimiter_row(content_line)
-        && is_gfm_table_delimiter_row(next_content_line);
-    let is_legacy_pipe_row =
-        trimmed.starts_with('|') && trimmed.ends_with('|') && trimmed.len() >= 3;
-    let is_table_line = if state.in_table {
-        is_gfm_table_candidate_line(content_line)
-    } else {
-        is_table_start || is_legacy_pipe_row
-    };
-    if !is_table_line {
-        state.in_table = false;
-        state.table_seen_separator = false;
-    }
-    is_table_line
-}
-
-fn handle_svg_block_continuation(
-    state: &mut BlockScanState,
-    ctx: &LineContext<'_>,
-    out: &mut MarkdownAnalysis,
-) {
-    if ctx.effective_active {
-        state.svg_block_active = true;
-    }
-    state.svg_block_lines.push(ctx.content_line.to_string());
-    if ctx.content_line.trim().contains("</svg>") {
-        let raw_svg = state.svg_block_lines.join("\n");
-        if let Some((norm_svg, w, h)) = crate::mermaid::normalize_svg_markup(&raw_svg) {
-            out.syntax_fold_spans.push(SyntaxFoldSpan {
-                byte_range: state.svg_block_start_offset..ctx.content_end,
-                kind: SyntaxTokenKind::HtmlTag,
-                is_revealed: state.svg_block_active,
-            });
-            out.block_decorations.push(MarkdownBlockDecoration {
-                byte_range: state.svg_block_start_offset..ctx.line_end,
-                line_number: state.svg_block_start_line,
-                kind: MarkdownBlockDecorationKind::SvgBlock {
-                    svg: norm_svg,
-                    width: w,
-                    height: h,
-                    is_active: state.svg_block_active,
-                },
-            });
-        }
-        state.in_svg_block = false;
-        state.svg_block_lines.clear();
-    }
-}
-
-fn handle_math_block_continuation(
-    state: &mut BlockScanState,
-    ctx: &LineContext<'_>,
-    out: &mut MarkdownAnalysis,
-) {
-    if ctx.effective_active {
-        state.math_block_active = true;
-    }
-    if ctx.content_line.trim().starts_with("$$") {
-        if let Some(open_idx) = state.math_block_open_span_index.take() {
-            if let Some(open_span) = out.syntax_fold_spans.get_mut(open_idx) {
-                open_span.is_revealed = state.math_block_active;
+        for block in &doc.blocks {
+            if matches!(block.kind, SyntaxBlockKind::SetextHeading { .. })
+                && (block.start_line..=block.end_line)
+                    .any(|ln| line_active.get(ln as usize).copied().unwrap_or(false))
+            {
+                for ln in block.start_line..=block.end_line {
+                    if let Some(slot) = line_active.get_mut(ln as usize) {
+                        *slot = true;
+                    }
+                }
             }
         }
-        out.syntax_fold_spans.push(SyntaxFoldSpan {
-            byte_range: ctx.line_start..ctx.content_end,
-            kind: SyntaxTokenKind::MathBlockDelimiter,
-            is_revealed: state.math_block_active,
-        });
-        let latex = state.math_block_lines.join(" ").trim().to_string();
-        out.block_decorations.push(MarkdownBlockDecoration {
-            byte_range: state.math_block_start_offset..ctx.line_end,
-            line_number: state.math_block_start_line,
-            kind: MarkdownBlockDecorationKind::MathBlockRendered {
-                latex,
-                is_active: state.math_block_active,
-                dim_factor: if ctx.focus_mode && !state.math_block_active {
-                    0.30
-                } else {
-                    1.0
-                },
-            },
-        });
-        state.in_math_block = false;
-        state.math_block_lines.clear();
-    } else {
-        state.math_block_lines.push(ctx.content_line.to_string());
+
+        Self {
+            text,
+            doc,
+            raw_line_active,
+            line_active,
+            focus_mode,
+            is_dark,
+        }
+    }
+
+    fn span_active(&self, start_line: u32, end_line: u32) -> bool {
+        (start_line..=end_line)
+            .any(|ln| self.line_active.get(ln as usize).copied().unwrap_or(false))
+    }
+
+    fn raw_span_active(&self, start_line: u32, end_line: u32) -> bool {
+        (start_line..=end_line).any(|ln| {
+            self.raw_line_active
+                .get(ln as usize)
+                .copied()
+                .unwrap_or(false)
+        })
+    }
+
+    fn dim_factor(&self, raw_active: bool) -> f64 {
+        if self.focus_mode && !raw_active {
+            0.30
+        } else {
+            1.0
+        }
+    }
+
+    fn line_index(&self) -> &LineIndex {
+        &self.doc.line_index
     }
 }
 
@@ -203,159 +116,712 @@ pub fn analyze_markdown_document_with_options(
         return MarkdownAnalysis::default();
     }
 
+    let doc = parse_markdown_syntax(text, source_code_mode, DEFAULT_MAX_STYLED_LINE_UTF16_LEN);
     let mut out = MarkdownAnalysis::default();
-    let mut state = BlockScanState::default();
 
-    let raw_lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let mut line_offsets: Vec<usize> = Vec::with_capacity(raw_lines.len());
-    let mut acc = 0usize;
-    for l in &raw_lines {
-        line_offsets.push(acc);
-        acc += l.len();
+    if source_code_mode {
+        for block in &doc.blocks {
+            if let SyntaxBlockKind::AtxHeading { level, title, .. } = &block.kind {
+                out.headings.push(OutlineHeadingItem {
+                    level: usize::from(*level),
+                    title: title.clone(),
+                    byte_offset: block.byte_range.start,
+                    line_number: block.start_line as usize,
+                });
+            }
+        }
+        return out;
     }
 
-    let mut idx = 0usize;
-    while idx < raw_lines.len() {
-        let raw_line = raw_lines[idx];
-        let line_start = line_offsets[idx];
-        let line_end = line_start + raw_line.len();
-        let line_number = idx + 1;
-        let content_line = raw_line.trim_end_matches(&['\r', '\n'][..]);
-        let content_end = line_start + content_line.len();
-        let is_active_line = cursor_byte_offset >= line_start && cursor_byte_offset <= content_end;
-        let effective_active = is_active_line || !pretty_mode;
-        let dim_factor = if focus_mode && !is_active_line {
-            0.30
-        } else {
-            1.0
-        };
-        let next_content_line = raw_lines
-            .get(idx + 1)
-            .map(|l| l.trim_end_matches(&['\r', '\n'][..]))
-            .unwrap_or("");
+    let ctx = ProjectionCtx::new(
+        text,
+        &doc,
+        cursor_byte_offset,
+        focus_mode,
+        pretty_mode,
+        is_dark,
+    );
 
-        if source_code_mode {
-            handle_source_code_mode_line(
-                &mut state,
-                content_line,
-                line_start,
-                line_number,
-                &mut out,
-            );
-            idx += 1;
-            continue;
-        }
-
-        let is_table_line = update_table_state(&mut state, content_line, next_content_line);
-
-        let line_ctx = LineContext {
-            content_line,
-            next_content_line,
-            line_start,
-            line_end,
-            content_end,
-            line_number,
-            effective_active,
-            dim_factor,
-            focus_mode,
-            is_dark,
-        };
-
-        if process_single_line(
-            &mut state,
-            &line_ctx,
-            is_table_line,
-            raw_lines
-                .get(idx + 1)
-                .map(|l| (line_offsets[idx + 1], l.len())),
-            cursor_byte_offset,
-            &mut out,
-        ) {
-            idx += 2;
-        } else {
-            idx += 1;
-        }
+    for block in &doc.blocks {
+        project_block(block, &ctx, &mut out);
+    }
+    for inline in &doc.inlines {
+        project_inline(inline, &ctx, &mut out);
     }
 
+    finalize_analysis(text, &mut out);
     out
 }
 
-fn handle_source_code_mode_line(
-    state: &mut BlockScanState,
-    content_line: &str,
-    line_start: usize,
-    line_number: usize,
+fn project_block(block: &SyntaxBlock, ctx: &ProjectionCtx<'_>, out: &mut MarkdownAnalysis) {
+    match &block.kind {
+        SyntaxBlockKind::AtxHeading { .. } | SyntaxBlockKind::SetextHeading { .. } => {
+            project_heading_block(block, ctx, out);
+        }
+        SyntaxBlockKind::FencedCode { .. } => project_fenced_code_block(block, ctx, out),
+        SyntaxBlockKind::DisplayMath { .. } => project_display_math_block(block, ctx, out),
+        SyntaxBlockKind::RawSvgBlock {
+            normalized_svg,
+            width,
+            height,
+            ..
+        } => {
+            let active = ctx.span_active(block.start_line, block.end_line);
+            out.syntax_fold_spans.push(SyntaxFoldSpan {
+                byte_range: block.content_byte_range.clone(),
+                kind: SyntaxTokenKind::HtmlTag,
+                is_revealed: active,
+            });
+            out.block_decorations.push(MarkdownBlockDecoration {
+                byte_range: block.byte_range.clone(),
+                line_number: block.start_line as usize,
+                kind: MarkdownBlockDecorationKind::SvgBlock {
+                    svg: normalized_svg.clone(),
+                    width: *width,
+                    height: *height,
+                    is_active: active,
+                },
+            });
+        }
+        SyntaxBlockKind::ThematicBreak => {
+            let active = ctx.span_active(block.start_line, block.end_line);
+            out.syntax_fold_spans.push(SyntaxFoldSpan {
+                byte_range: block.content_byte_range.clone(),
+                kind: SyntaxTokenKind::HorizontalRule,
+                is_revealed: active,
+            });
+            out.block_decorations.push(MarkdownBlockDecoration {
+                byte_range: block.byte_range.clone(),
+                line_number: block.start_line as usize,
+                kind: MarkdownBlockDecorationKind::HorizontalRule,
+            });
+        }
+        SyntaxBlockKind::Blockquote { lines, .. } => project_blockquote_lines(lines, ctx, out),
+        SyntaxBlockKind::ListItem {
+            is_task: true,
+            is_checked,
+            box_bytes: Some(box_range),
+            ..
+        } => {
+            let active = ctx.span_active(block.start_line, block.start_line);
+            out.task_checkboxes.push(TaskCheckboxSpan {
+                byte_range: box_range.clone(),
+                line_number: block.start_line as usize,
+                is_checked: *is_checked,
+                is_active: active,
+            });
+        }
+        SyntaxBlockKind::Table { rows, .. } => {
+            for row in rows {
+                out.block_decorations.push(MarkdownBlockDecoration {
+                    byte_range: row.line_bytes.clone(),
+                    line_number: row.line_number as usize,
+                    kind: MarkdownBlockDecorationKind::TableRow {
+                        is_header: row.is_header,
+                        is_separator: row.is_separator,
+                        columns: row.column_texts(),
+                    },
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
+fn project_heading_block(block: &SyntaxBlock, ctx: &ProjectionCtx<'_>, out: &mut MarkdownAnalysis) {
+    let active = ctx.span_active(block.start_line, block.end_line);
+    match &block.kind {
+        SyntaxBlockKind::AtxHeading {
+            level,
+            prefix_bytes,
+            closing_bytes,
+            title,
+            ..
+        } => {
+            out.headings.push(OutlineHeadingItem {
+                level: usize::from(*level),
+                title: title.clone(),
+                byte_offset: block.byte_range.start,
+                line_number: block.start_line as usize,
+            });
+            out.syntax_fold_spans.push(SyntaxFoldSpan {
+                byte_range: prefix_bytes.clone(),
+                kind: SyntaxTokenKind::HeadingHashes,
+                is_revealed: active,
+            });
+            if let Some(close) = closing_bytes {
+                out.syntax_fold_spans.push(SyntaxFoldSpan {
+                    byte_range: close.clone(),
+                    kind: SyntaxTokenKind::HeadingHashes,
+                    is_revealed: active,
+                });
+            }
+            if *level <= 2 {
+                out.block_decorations.push(MarkdownBlockDecoration {
+                    byte_range: block.byte_range.clone(),
+                    line_number: block.start_line as usize,
+                    kind: MarkdownBlockDecorationKind::HeadingUnderline {
+                        level: usize::from(*level),
+                    },
+                });
+            }
+        }
+        SyntaxBlockKind::SetextHeading {
+            level,
+            underline_bytes,
+            title,
+            ..
+        } => {
+            out.headings.push(OutlineHeadingItem {
+                level: usize::from(*level),
+                title: title.clone(),
+                byte_offset: block.byte_range.start,
+                line_number: block.start_line as usize,
+            });
+            out.syntax_fold_spans.push(SyntaxFoldSpan {
+                byte_range: underline_bytes.clone(),
+                kind: SyntaxTokenKind::HeadingHashes,
+                is_revealed: active,
+            });
+            out.block_decorations.push(MarkdownBlockDecoration {
+                byte_range: block.byte_range.clone(),
+                line_number: block.start_line as usize,
+                kind: MarkdownBlockDecorationKind::HeadingUnderline {
+                    level: usize::from(*level),
+                },
+            });
+        }
+        _ => {}
+    }
+}
+
+fn project_blockquote_lines(
+    lines: &[SyntaxSubLine],
+    ctx: &ProjectionCtx<'_>,
     out: &mut MarkdownAnalysis,
 ) {
-    if state.in_code_fence {
-        if is_closing_code_fence(
-            content_line,
-            state.fence_marker_char,
-            state.fence_marker_len,
-        ) {
-            state.in_code_fence = false;
-        }
-        return;
-    }
-    if let Some((ch, len, _)) = parse_opening_code_fence(content_line) {
-        state.in_code_fence = true;
-        state.fence_marker_char = ch;
-        state.fence_marker_len = len;
-        return;
-    }
-    if let Some((level, _, _, title)) = parse_atx_heading_line(content_line) {
-        out.headings.push(OutlineHeadingItem {
-            level,
-            title: title.to_string(),
-            byte_offset: line_start,
+    for sub in lines {
+        if let SyntaxSubLine::BlockquoteLine {
             line_number,
+            nest_level,
+            marker_bytes,
+            ..
+        } = sub
+        {
+            let active = ctx.span_active(*line_number, *line_number);
+            out.syntax_fold_spans.push(SyntaxFoldSpan {
+                byte_range: marker_bytes.clone(),
+                kind: SyntaxTokenKind::BlockquoteMarker,
+                is_revealed: active,
+            });
+            if let Some(l_info) = ctx.line_index().line(*line_number) {
+                out.block_decorations.push(MarkdownBlockDecoration {
+                    byte_range: l_info.byte_range.clone(),
+                    line_number: *line_number as usize,
+                    kind: MarkdownBlockDecorationKind::Blockquote {
+                        nest_level: usize::from(*nest_level),
+                    },
+                });
+            }
+        }
+    }
+}
+
+fn project_fenced_code_block(
+    block: &SyntaxBlock,
+    ctx: &ProjectionCtx<'_>,
+    out: &mut MarkdownAnalysis,
+) {
+    let SyntaxBlockKind::FencedCode {
+        has_closing_fence,
+        language,
+        open_fence_bytes,
+        close_fence_bytes,
+        body_lines,
+        body_source,
+        ..
+    } = &block.kind
+    else {
+        return;
+    };
+
+    let fence_active = ctx.span_active(block.start_line, block.end_line);
+    let open_active = ctx.span_active(block.start_line, block.start_line);
+    out.syntax_fold_spans.push(SyntaxFoldSpan {
+        byte_range: open_fence_bytes.clone(),
+        kind: SyntaxTokenKind::CodeFenceDelimiter,
+        is_revealed: open_active,
+    });
+    if let Some(s_info) = ctx.line_index().line(block.start_line) {
+        out.block_decorations.push(MarkdownBlockDecoration {
+            byte_range: s_info.byte_range.clone(),
+            line_number: block.start_line as usize,
+            kind: MarkdownBlockDecorationKind::CodeFenceStart {
+                language: language.clone(),
+            },
+        });
+    }
+
+    for sub in body_lines {
+        if let SyntaxSubLine::CodeLine { line_number, .. } = sub {
+            if let Some(b_info) = ctx.line_index().line(*line_number) {
+                out.block_decorations.push(MarkdownBlockDecoration {
+                    byte_range: b_info.byte_range.clone(),
+                    line_number: *line_number as usize,
+                    kind: MarkdownBlockDecorationKind::CodeFenceBody {
+                        language: language.clone(),
+                    },
+                });
+            }
+        }
+    }
+
+    if *has_closing_fence {
+        if let Some(close_bytes) = close_fence_bytes {
+            let close_active = ctx.span_active(block.end_line, block.end_line);
+            out.syntax_fold_spans.push(SyntaxFoldSpan {
+                byte_range: close_bytes.clone(),
+                kind: SyntaxTokenKind::CodeFenceDelimiter,
+                is_revealed: close_active,
+            });
+        }
+        if let Some(e_info) = ctx.line_index().line(block.end_line) {
+            out.block_decorations.push(MarkdownBlockDecoration {
+                byte_range: e_info.byte_range.clone(),
+                line_number: block.end_line as usize,
+                kind: MarkdownBlockDecorationKind::CodeFenceEnd,
+            });
+        }
+
+        let lower = language.to_ascii_lowercase();
+        if lower == "mermaid" {
+            let rendered = crate::mermaid::render_mermaid_to_svg(body_source, ctx.is_dark);
+            out.block_decorations.push(MarkdownBlockDecoration {
+                byte_range: block.byte_range.clone(),
+                line_number: block.start_line as usize,
+                kind: MarkdownBlockDecorationKind::MermaidBlock {
+                    source: body_source.clone(),
+                    svg: rendered.svg,
+                    width: rendered.width,
+                    height: rendered.height,
+                    is_active: fence_active,
+                },
+            });
+        } else if lower == "svg" || (lower == "xml" && body_source.trim_start().starts_with("<svg"))
+        {
+            if let Some((norm_svg, width, height)) =
+                crate::mermaid::normalize_svg_markup(body_source)
+            {
+                out.block_decorations.push(MarkdownBlockDecoration {
+                    byte_range: block.byte_range.clone(),
+                    line_number: block.start_line as usize,
+                    kind: MarkdownBlockDecorationKind::SvgBlock {
+                        svg: norm_svg,
+                        width,
+                        height,
+                        is_active: fence_active,
+                    },
+                });
+            }
+        }
+    }
+}
+
+fn project_display_math_block(
+    block: &SyntaxBlock,
+    ctx: &ProjectionCtx<'_>,
+    out: &mut MarkdownAnalysis,
+) {
+    let SyntaxBlockKind::DisplayMath {
+        has_closing_delimiter,
+        is_single_line,
+        open_delim_bytes,
+        close_delim_bytes,
+        latex,
+    } = &block.kind
+    else {
+        return;
+    };
+
+    let math_active = ctx.span_active(block.start_line, block.end_line);
+    let raw_active = ctx.raw_span_active(block.start_line, block.end_line);
+
+    if *is_single_line {
+        out.syntax_fold_spans.push(SyntaxFoldSpan {
+            byte_range: open_delim_bytes.clone(),
+            kind: SyntaxTokenKind::MathBlockDelimiter,
+            is_revealed: math_active,
+        });
+        out.block_decorations.push(MarkdownBlockDecoration {
+            byte_range: block.byte_range.clone(),
+            line_number: block.start_line as usize,
+            kind: MarkdownBlockDecorationKind::MathBlockRendered {
+                latex: latex.clone(),
+                is_active: math_active,
+                dim_factor: ctx.dim_factor(raw_active),
+            },
+        });
+    } else if *has_closing_delimiter {
+        out.syntax_fold_spans.push(SyntaxFoldSpan {
+            byte_range: open_delim_bytes.clone(),
+            kind: SyntaxTokenKind::MathBlockDelimiter,
+            is_revealed: math_active,
+        });
+        if let Some(close_bytes) = close_delim_bytes {
+            out.syntax_fold_spans.push(SyntaxFoldSpan {
+                byte_range: close_bytes.clone(),
+                kind: SyntaxTokenKind::MathBlockDelimiter,
+                is_revealed: math_active,
+            });
+        }
+        out.block_decorations.push(MarkdownBlockDecoration {
+            byte_range: block.byte_range.clone(),
+            line_number: block.start_line as usize,
+            kind: MarkdownBlockDecorationKind::MathBlockRendered {
+                latex: latex.clone(),
+                is_active: math_active,
+                dim_factor: if ctx.focus_mode && !math_active {
+                    0.30
+                } else {
+                    1.0
+                },
+            },
+        });
+    } else {
+        out.syntax_fold_spans.push(SyntaxFoldSpan {
+            byte_range: open_delim_bytes.clone(),
+            kind: SyntaxTokenKind::MathBlockDelimiter,
+            is_revealed: ctx.span_active(block.start_line, block.start_line),
         });
     }
 }
 
-fn process_single_line(
-    state: &mut BlockScanState,
-    line_ctx: &LineContext<'_>,
-    is_table_line: bool,
-    next_line_span: Option<(usize, usize)>,
-    cursor_byte_offset: usize,
+fn project_inline(inl: &SyntaxInline, ctx: &ProjectionCtx<'_>, out: &mut MarkdownAnalysis) {
+    let active = ctx.span_active(inl.start_line, inl.end_line);
+    let raw_active = ctx.raw_span_active(inl.start_line, inl.end_line);
+    let ln = inl.start_line as usize;
+
+    match &inl.kind {
+        SyntaxInlineKind::Code {
+            raw_backtick_open_bytes,
+            raw_backtick_close_bytes,
+            ..
+        } => {
+            push_fold_pair(
+                out,
+                raw_backtick_open_bytes,
+                raw_backtick_close_bytes,
+                SyntaxTokenKind::InlineCodeBackticks,
+                active,
+            );
+            if raw_backtick_close_bytes.start > raw_backtick_open_bytes.end {
+                out.block_decorations.push(MarkdownBlockDecoration {
+                    byte_range: raw_backtick_open_bytes.end..raw_backtick_close_bytes.start,
+                    line_number: ln,
+                    kind: MarkdownBlockDecorationKind::InlineCode,
+                });
+            }
+        }
+        SyntaxInlineKind::Math { latex } => {
+            push_fold_pair(
+                out,
+                &inl.open_bytes,
+                &inl.close_bytes,
+                SyntaxTokenKind::InlineMathDollar,
+                active,
+            );
+            out.block_decorations.push(MarkdownBlockDecoration {
+                byte_range: inl.full_bytes.clone(),
+                line_number: ln,
+                kind: MarkdownBlockDecorationKind::InlineMathRendered {
+                    latex: latex.clone(),
+                    is_active: active,
+                    dim_factor: ctx.dim_factor(raw_active),
+                },
+            });
+        }
+        SyntaxInlineKind::Highlight => {
+            push_fold_pair(
+                out,
+                &inl.open_bytes,
+                &inl.close_bytes,
+                SyntaxTokenKind::HighlightMarker,
+                active,
+            );
+        }
+        SyntaxInlineKind::Emphasis => {
+            push_fold_pair(
+                out,
+                &inl.open_bytes,
+                &inl.close_bytes,
+                SyntaxTokenKind::ItalicMarker,
+                active,
+            );
+        }
+        SyntaxInlineKind::Strong | SyntaxInlineKind::StrongEmphasis => {
+            push_fold_pair(
+                out,
+                &inl.open_bytes,
+                &inl.close_bytes,
+                SyntaxTokenKind::BoldMarker,
+                active,
+            );
+        }
+        SyntaxInlineKind::Strikethrough => {
+            push_fold_pair(
+                out,
+                &inl.open_bytes,
+                &inl.close_bytes,
+                SyntaxTokenKind::StrikethroughMarker,
+                active,
+            );
+        }
+        SyntaxInlineKind::Link { .. }
+        | SyntaxInlineKind::AngleAutolink { .. }
+        | SyntaxInlineKind::Image { .. }
+        | SyntaxInlineKind::AnchorImage { .. }
+        | SyntaxInlineKind::BareAutolink { .. }
+        | SyntaxInlineKind::Escape { .. } => project_link_or_escape_inline(inl, active, ln, out),
+        _ => project_html_inline(inl, active, ln, ctx.text, out),
+    }
+}
+
+fn project_link_or_escape_inline(
+    inl: &SyntaxInline,
+    active: bool,
+    ln: usize,
     out: &mut MarkdownAnalysis,
-) -> bool {
-    if state.in_svg_block {
-        handle_svg_block_continuation(state, line_ctx, out);
-        return false;
+) {
+    match &inl.kind {
+        SyntaxInlineKind::Link { .. } | SyntaxInlineKind::AngleAutolink { .. } => {
+            push_fold_pair(
+                out,
+                &inl.open_bytes,
+                &inl.close_bytes,
+                SyntaxTokenKind::LinkSyntax,
+                active,
+            );
+        }
+        SyntaxInlineKind::Image {
+            alt, url, title, ..
+        } => {
+            push_fold_pair(
+                out,
+                &inl.open_bytes,
+                &inl.close_bytes,
+                SyntaxTokenKind::LinkSyntax,
+                active,
+            );
+            out.block_decorations.push(MarkdownBlockDecoration {
+                byte_range: inl.full_bytes.clone(),
+                line_number: ln,
+                kind: MarkdownBlockDecorationKind::Image {
+                    alt: alt.clone(),
+                    url: url.clone(),
+                    title: title.clone(),
+                    width: None,
+                    height: None,
+                    is_html: false,
+                    is_active: active,
+                },
+            });
+        }
+        SyntaxInlineKind::AnchorImage {
+            alt,
+            image_url,
+            image_title,
+            ..
+        } => {
+            push_fold_pair(
+                out,
+                &inl.open_bytes,
+                &inl.close_bytes,
+                SyntaxTokenKind::LinkSyntax,
+                active,
+            );
+            out.block_decorations.push(MarkdownBlockDecoration {
+                byte_range: inl.full_bytes.clone(),
+                line_number: ln,
+                kind: MarkdownBlockDecorationKind::Image {
+                    alt: alt.clone(),
+                    url: image_url.clone(),
+                    title: image_title.clone(),
+                    width: None,
+                    height: None,
+                    is_html: false,
+                    is_active: active,
+                },
+            });
+        }
+        SyntaxInlineKind::Escape { .. } => {
+            out.syntax_fold_spans.push(SyntaxFoldSpan {
+                byte_range: inl.open_bytes.clone(),
+                kind: SyntaxTokenKind::LinkSyntax,
+                is_revealed: active,
+            });
+        }
+        _ => {}
     }
-    if state.in_math_block {
-        handle_math_block_continuation(state, line_ctx, out);
-        return false;
+}
+
+fn project_html_inline(
+    inl: &SyntaxInline,
+    active: bool,
+    ln: usize,
+    _text: &str,
+    out: &mut MarkdownAnalysis,
+) {
+    match &inl.kind {
+        SyntaxInlineKind::HtmlBr => {
+            out.syntax_fold_spans.push(SyntaxFoldSpan {
+                byte_range: inl.full_bytes.clone(),
+                kind: SyntaxTokenKind::HtmlTag,
+                is_revealed: active,
+            });
+            out.block_decorations.push(MarkdownBlockDecoration {
+                byte_range: inl.full_bytes.clone(),
+                line_number: ln,
+                kind: MarkdownBlockDecorationKind::HtmlInline {
+                    tag: HtmlInlineTagKind::LineBreak,
+                    content_range: inl.full_bytes.clone(),
+                    is_active: active,
+                },
+            });
+        }
+        SyntaxInlineKind::HtmlSvg {
+            normalized_svg,
+            width,
+            height,
+        } => {
+            out.syntax_fold_spans.push(SyntaxFoldSpan {
+                byte_range: inl.full_bytes.clone(),
+                kind: SyntaxTokenKind::HtmlTag,
+                is_revealed: active,
+            });
+            out.block_decorations.push(MarkdownBlockDecoration {
+                byte_range: inl.full_bytes.clone(),
+                line_number: ln,
+                kind: MarkdownBlockDecorationKind::SvgBlock {
+                    svg: normalized_svg.clone(),
+                    width: *width,
+                    height: *height,
+                    is_active: active,
+                },
+            });
+        }
+        SyntaxInlineKind::HtmlMedia {
+            src,
+            alt,
+            title,
+            width,
+            height,
+            ..
+        } => {
+            out.syntax_fold_spans.push(SyntaxFoldSpan {
+                byte_range: inl.full_bytes.clone(),
+                kind: SyntaxTokenKind::HtmlTag,
+                is_revealed: active,
+            });
+            out.block_decorations.push(MarkdownBlockDecoration {
+                byte_range: inl.full_bytes.clone(),
+                line_number: ln,
+                kind: MarkdownBlockDecorationKind::Image {
+                    alt: alt.clone(),
+                    url: src.clone(),
+                    title: title.clone(),
+                    width: *width,
+                    height: *height,
+                    is_html: true,
+                    is_active: active,
+                },
+            });
+        }
+        SyntaxInlineKind::HtmlPaired { tag } => {
+            push_fold_pair(
+                out,
+                &inl.open_bytes,
+                &inl.close_bytes,
+                SyntaxTokenKind::HtmlTag,
+                active,
+            );
+            out.block_decorations.push(MarkdownBlockDecoration {
+                byte_range: inl.full_bytes.clone(),
+                line_number: ln,
+                kind: MarkdownBlockDecorationKind::HtmlInline {
+                    tag: *tag,
+                    content_range: inl.inner_bytes.clone(),
+                    is_active: active,
+                },
+            });
+            if *tag == HtmlInlineTagKind::Code && !inl.inner_bytes.is_empty() {
+                out.block_decorations.push(MarkdownBlockDecoration {
+                    byte_range: inl.inner_bytes.clone(),
+                    line_number: ln,
+                    kind: MarkdownBlockDecorationKind::InlineCode,
+                });
+            }
+        }
+        SyntaxInlineKind::HtmlStandaloneFold { .. } => {
+            out.syntax_fold_spans.push(SyntaxFoldSpan {
+                byte_range: inl.open_bytes.clone(),
+                kind: SyntaxTokenKind::HtmlTag,
+                is_revealed: active,
+            });
+        }
+        _ => {}
     }
-    if handle_code_fence_line(state, line_ctx, out)
-        || handle_math_or_hr_or_heading(state, line_ctx, out)
-    {
-        return false;
+}
+
+fn push_fold_pair(
+    out: &mut MarkdownAnalysis,
+    open: &std::ops::Range<usize>,
+    close: &std::ops::Range<usize>,
+    kind: SyntaxTokenKind,
+    is_revealed: bool,
+) {
+    if !open.is_empty() {
+        out.syntax_fold_spans.push(SyntaxFoldSpan {
+            byte_range: open.clone(),
+            kind: kind.clone(),
+            is_revealed,
+        });
     }
-    if let Some((next_start, next_len)) = next_line_span {
-        if try_handle_setext_heading(
-            state,
-            line_ctx,
-            next_start,
-            next_len,
-            cursor_byte_offset,
-            out,
-        ) {
-            return true;
+    if !close.is_empty() {
+        out.syntax_fold_spans.push(SyntaxFoldSpan {
+            byte_range: close.clone(),
+            kind,
+            is_revealed,
+        });
+    }
+}
+
+fn finalize_analysis(text: &str, out: &mut MarkdownAnalysis) {
+    out.headings.sort_by_key(|h| h.byte_offset);
+    out.block_decorations.sort_by(|a, b| {
+        a.line_number
+            .cmp(&b.line_number)
+            .then_with(|| a.byte_range.start.cmp(&b.byte_range.start))
+    });
+    out.task_checkboxes.sort_by_key(|cb| cb.byte_range.start);
+
+    out.syntax_fold_spans.sort_by(|a, b| {
+        a.byte_range
+            .start
+            .cmp(&b.byte_range.start)
+            .then_with(|| b.byte_range.end.cmp(&a.byte_range.end))
+    });
+    let mut sanitized = Vec::with_capacity(out.syntax_fold_spans.len());
+    let mut last_end = 0usize;
+    for span in out.syntax_fold_spans.drain(..) {
+        if span.byte_range.start < span.byte_range.end
+            && span.byte_range.end <= text.len()
+            && text.is_char_boundary(span.byte_range.start)
+            && text.is_char_boundary(span.byte_range.end)
+            && span.byte_range.start >= last_end
+        {
+            last_end = span.byte_range.end;
+            sanitized.push(span);
         }
     }
-    if !handle_blockquote_or_table(state, line_ctx, is_table_line, out) {
-        scan_inline_spans(
-            line_ctx.content_line,
-            line_ctx.line_start,
-            line_ctx.line_number,
-            line_ctx.effective_active,
-            line_ctx.dim_factor,
-            &mut out.syntax_fold_spans,
-            &mut out.block_decorations,
-        );
-    }
-    false
+    out.syntax_fold_spans = sanitized;
 }

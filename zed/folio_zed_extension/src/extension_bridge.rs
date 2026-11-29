@@ -1,5 +1,5 @@
 use crate::canvas_builder::{
-    append_task_checkbox_folds, block_decoration_to_canvas, math_descriptor_to_canvas,
+    append_task_checkbox_folds_from_spans, block_decoration_to_canvas, math_descriptor_to_canvas,
 };
 use crate::editor_session::{FolioZedModSession, FolioZedRenderFrame};
 use crate::extension_types::{
@@ -84,7 +84,7 @@ impl FolioZedExtension {
         }
         let pos = snap_char_boundary_left(&text, (cursor_offset as usize).min(text.len()));
         let cached = self.frame_for_buffer(text, pos..pos)?;
-        Ok(build_editor_decorations(&cached.text, pos, &cached.frame))
+        Ok(build_editor_decorations(&cached.frame))
     }
 
     fn frame_for_buffer(
@@ -214,11 +214,7 @@ fn build_editor_highlights(text: &str, frame: &FolioZedRenderFrame) -> EditorHig
     }
 }
 
-fn build_editor_decorations(
-    text: &str,
-    cursor_byte: usize,
-    frame: &FolioZedRenderFrame,
-) -> EditorDecorations {
+fn build_editor_decorations(frame: &FolioZedRenderFrame) -> EditorDecorations {
     let fg = pack_engine_rgba(frame.theme.text_color);
     let muted = pack_engine_rgba(frame.theme.secondary_text_color);
     let accent = pack_engine_rgba(frame.theme.link_color);
@@ -242,7 +238,12 @@ fn build_editor_decorations(
         .collect();
 
     if frame.pretty_mode {
-        append_task_checkbox_folds(text, cursor_byte, accent, muted, &mut inline_folds);
+        append_task_checkbox_folds_from_spans(
+            &frame.task_checkboxes,
+            accent,
+            muted,
+            &mut inline_folds,
+        );
     }
     inline_folds.sort_by_key(|f| f.range.start);
 

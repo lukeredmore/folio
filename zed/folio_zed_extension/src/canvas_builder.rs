@@ -1,9 +1,10 @@
 use crate::extension_types::{
-    byte_offset_to_row, pack_rgba, BlockDecoration, CanvasElement, CanvasGlyphRun, CanvasQuad,
-    CanvasTextReplacement, InlineFoldDecoration, Range,
+    pack_rgba, BlockDecoration, CanvasElement, CanvasGlyphRun, CanvasQuad, CanvasTextReplacement,
+    InlineFoldDecoration, Range,
 };
 use crate::inlay_folding::ZedBlockDecoration;
 use crate::math_canvas::{GpuiMathCanvasDescriptor, GpuiMathPrimitive};
+use folio_engine::markdown::{analyze_markdown_document, TaskCheckboxSpan};
 
 /// Converts a `GpuiMathCanvasDescriptor` into a Zed `v0.8.0` `CanvasElement`.
 pub fn math_descriptor_to_canvas(
@@ -76,7 +77,8 @@ pub fn math_descriptor_to_canvas(
     }
 }
 
-/// Appends interactive task-list checkbox inline folds (`- [ ]` <-> `- [x]`) on inactive rows.
+/// Appends interactive task-list checkbox inline folds (`- [ ]` <-> `- [x]`) on inactive rows,
+/// sourced from `cmark-gfm` CST tasklist spans so code fences are never falsely matched.
 pub fn append_task_checkbox_folds(
     text: &str,
     cursor_byte: usize,
@@ -84,55 +86,58 @@ pub fn append_task_checkbox_folds(
     muted: u32,
     out: &mut Vec<InlineFoldDecoration>,
 ) {
-    let active_row = byte_offset_to_row(text, cursor_byte);
-    let mut line_start = 0usize;
-    for (row, line) in text.split('\n').enumerate() {
-        let trimmed = line.trim_start_matches([' ', '\t']);
-        let indent = line.len() - trimmed.len();
-        for prefix in ["- [ ]", "- [x]", "- [X]", "* [ ]", "* [x]", "* [X]"] {
-            if trimmed.starts_with(prefix) && row as u32 != active_row {
-                let box_start = line_start + indent + 2;
-                let checked = !prefix.ends_with("[ ]");
-                let replacement = if checked { "[ ]" } else { "[x]" }.to_string();
-                let range = Range::from(box_start..box_start + 3);
-                out.push(InlineFoldDecoration {
-                    range,
-                    placeholder_text: if checked { "☑".into() } else { "☐".into() },
-                    render_canvas: Some(CanvasElement {
-                        width: 16.0,
-                        height: 16.0,
-                        quads: vec![CanvasQuad {
-                            x: 1.0,
-                            y: 1.0,
-                            width: 14.0,
-                            height: 14.0,
-                            background_color: if checked { accent } else { 0 },
-                            border_color: if checked { accent } else { muted },
-                            border_width: 1.5,
-                            corner_radius: 3.5,
-                        }],
-                        glyph_runs: checked
-                            .then(|| CanvasGlyphRun {
-                                x: 3.5,
-                                y: 2.0,
-                                text: "✓".into(),
-                                color: 0xFFFFFFFF,
-                                font_size: 11.0,
-                                font_weight: Some(700),
-                                italic: false,
-                                monospace: false,
-                            })
-                            .into_iter()
-                            .collect(),
-                        click_replacement: Some(CanvasTextReplacement {
-                            range,
-                            replacement_text: replacement,
-                        }),
-                    }),
-                });
-            }
+    let analysis = analyze_markdown_document(text, cursor_byte, false, false);
+    append_task_checkbox_folds_from_spans(&analysis.task_checkboxes, accent, muted, out);
+}
+
+pub fn append_task_checkbox_folds_from_spans(
+    checkboxes: &[TaskCheckboxSpan],
+    accent: u32,
+    muted: u32,
+    out: &mut Vec<InlineFoldDecoration>,
+) {
+    for cb in checkboxes {
+        if cb.is_active {
+            continue;
         }
-        line_start += line.len() + 1;
+        let checked = cb.is_checked;
+        let replacement = if checked { "[ ]" } else { "[x]" }.to_string();
+        let range = Range::from(cb.byte_range.clone());
+        out.push(InlineFoldDecoration {
+            range,
+            placeholder_text: if checked { "☑".into() } else { "☐".into() },
+            render_canvas: Some(CanvasElement {
+                width: 16.0,
+                height: 16.0,
+                quads: vec![CanvasQuad {
+                    x: 1.0,
+                    y: 1.0,
+                    width: 14.0,
+                    height: 14.0,
+                    background_color: if checked { accent } else { 0 },
+                    border_color: if checked { accent } else { muted },
+                    border_width: 1.5,
+                    corner_radius: 3.5,
+                }],
+                glyph_runs: checked
+                    .then(|| CanvasGlyphRun {
+                        x: 3.5,
+                        y: 2.0,
+                        text: "✓".into(),
+                        color: 0xFFFFFFFF,
+                        font_size: 11.0,
+                        font_weight: Some(700),
+                        italic: false,
+                        monospace: false,
+                    })
+                    .into_iter()
+                    .collect(),
+                click_replacement: Some(CanvasTextReplacement {
+                    range,
+                    replacement_text: replacement,
+                }),
+            }),
+        });
     }
 }
 

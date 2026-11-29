@@ -126,11 +126,20 @@ pub struct MarkdownBlockDecoration {
     pub kind: MarkdownBlockDecorationKind,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskCheckboxSpan {
+    pub byte_range: Range<usize>,
+    pub line_number: usize,
+    pub is_checked: bool,
+    pub is_active: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MarkdownAnalysis {
     pub headings: Vec<OutlineHeadingItem>,
     pub syntax_fold_spans: Vec<SyntaxFoldSpan>,
     pub block_decorations: Vec<MarkdownBlockDecoration>,
+    pub task_checkboxes: Vec<TaskCheckboxSpan>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

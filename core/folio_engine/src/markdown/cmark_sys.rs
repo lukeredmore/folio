@@ -1,11 +1,7 @@
-#[cfg(not(target_arch = "wasm32"))]
 use std::ffi::{CStr, CString};
-#[cfg(not(target_arch = "wasm32"))]
 use std::os::raw::{c_char, c_int, c_void};
-#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Mutex, Once};
 
-#[cfg(not(target_arch = "wasm32"))]
 #[repr(C)]
 pub(crate) struct CmarkMem {
     pub calloc: unsafe extern "C" fn(usize, usize) -> *mut c_void,
@@ -13,33 +9,43 @@ pub(crate) struct CmarkMem {
     pub free: unsafe extern "C" fn(*mut c_void),
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) enum CmarkParser {}
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) enum CmarkNode {}
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) enum CmarkIter {}
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) enum CmarkSyntaxExtension {}
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) enum CmarkLlist {}
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const CMARK_OPT_DEFAULT: c_int = 0;
-#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const CMARK_OPT_SOURCEPOS: c_int = 1 << 1;
 pub(crate) const CMARK_OPT_FOOTNOTES: c_int = 1 << 13;
-#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const CMARK_OPT_STRIKETHROUGH_DOUBLE_TILDE: c_int = 1 << 14;
 pub(crate) const CMARK_OPT_UNSAFE: c_int = 1 << 17;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const CMARK_EVENT_DONE: c_int = 1;
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const CMARK_EVENT_ENTER: c_int = 2;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const CMARK_ORDERED_LIST: c_int = 2;
 
-#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const CMARK_PERIOD_DELIM: c_int = 1;
+pub(crate) const CMARK_PAREN_DELIM: c_int = 2;
+
+pub(crate) const CMARK_NODE_BLOCK_QUOTE: c_int = 0x8002;
+pub(crate) const CMARK_NODE_LIST: c_int = 0x8003;
+pub(crate) const CMARK_NODE_CODE_BLOCK: c_int = 0x8005;
+pub(crate) const CMARK_NODE_HTML_BLOCK: c_int = 0x8006;
+pub(crate) const CMARK_NODE_PARAGRAPH: c_int = 0x8008;
+pub(crate) const CMARK_NODE_HEADING: c_int = 0x8009;
+pub(crate) const CMARK_NODE_THEMATIC_BREAK: c_int = 0x800a;
+pub(crate) const CMARK_NODE_FOOTNOTE_DEFINITION: c_int = 0x800b;
+
+pub(crate) const CMARK_NODE_TEXT: c_int = 0xc001;
+pub(crate) const CMARK_NODE_CODE: c_int = 0xc004;
+pub(crate) const CMARK_NODE_HTML_INLINE: c_int = 0xc005;
+pub(crate) const CMARK_NODE_EMPH: c_int = 0xc007;
+pub(crate) const CMARK_NODE_STRONG: c_int = 0xc008;
+pub(crate) const CMARK_NODE_LINK: c_int = 0xc009;
+pub(crate) const CMARK_NODE_IMAGE: c_int = 0xc00a;
+
 extern "C" {
     pub(crate) fn cmark_gfm_core_extensions_ensure_registered();
     pub(crate) fn cmark_get_default_mem_allocator() -> *mut CmarkMem;
@@ -63,11 +69,14 @@ extern "C" {
     pub(crate) fn cmark_iter_free(iter: *mut CmarkIter);
     pub(crate) fn cmark_iter_next(iter: *mut CmarkIter) -> c_int;
     pub(crate) fn cmark_iter_get_node(iter: *mut CmarkIter) -> *mut CmarkNode;
+    pub(crate) fn cmark_node_get_type(node: *mut CmarkNode) -> c_int;
     pub(crate) fn cmark_node_get_type_string(node: *mut CmarkNode) -> *const c_char;
     pub(crate) fn cmark_node_get_literal(node: *mut CmarkNode) -> *const c_char;
     pub(crate) fn cmark_node_get_heading_level(node: *mut CmarkNode) -> c_int;
     pub(crate) fn cmark_node_get_list_type(node: *mut CmarkNode) -> c_int;
+    pub(crate) fn cmark_node_get_list_delim(node: *mut CmarkNode) -> c_int;
     pub(crate) fn cmark_node_get_list_start(node: *mut CmarkNode) -> c_int;
+    pub(crate) fn cmark_node_get_list_tight(node: *mut CmarkNode) -> c_int;
     pub(crate) fn cmark_node_get_fence_info(node: *mut CmarkNode) -> *const c_char;
     pub(crate) fn cmark_node_get_fenced(
         node: *mut CmarkNode,
@@ -76,27 +85,27 @@ extern "C" {
         character: *mut c_char,
     ) -> c_int;
     pub(crate) fn cmark_node_get_url(node: *mut CmarkNode) -> *const c_char;
+    pub(crate) fn cmark_node_get_title(node: *mut CmarkNode) -> *const c_char;
     pub(crate) fn cmark_node_get_start_line(node: *mut CmarkNode) -> c_int;
     pub(crate) fn cmark_node_get_start_column(node: *mut CmarkNode) -> c_int;
     pub(crate) fn cmark_node_get_end_line(node: *mut CmarkNode) -> c_int;
     pub(crate) fn cmark_node_get_end_column(node: *mut CmarkNode) -> c_int;
     pub(crate) fn cmark_node_first_child(node: *mut CmarkNode) -> *mut CmarkNode;
+    pub(crate) fn cmark_node_last_child(node: *mut CmarkNode) -> *mut CmarkNode;
     pub(crate) fn cmark_node_next(node: *mut CmarkNode) -> *mut CmarkNode;
     pub(crate) fn cmark_node_parent(node: *mut CmarkNode) -> *mut CmarkNode;
     pub(crate) fn cmark_gfm_extensions_get_table_columns(node: *mut CmarkNode) -> u16;
     pub(crate) fn cmark_gfm_extensions_get_table_alignments(node: *mut CmarkNode) -> *const u8;
+    pub(crate) fn cmark_gfm_extensions_get_table_row_is_header(node: *mut CmarkNode) -> c_int;
     pub(crate) fn cmark_gfm_extensions_get_tasklist_item_checked(node: *mut CmarkNode) -> bool;
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 static CMARK_INIT: Once = Once::new();
 /// Upstream `cmark-gfm` mutates a non-thread-safe global `SPECIAL_CHARS` table inside
 /// `cmark_manage_extensions_special_characters` during `cmark_parser_finish`.
 /// Guarding `cmark` parse invocations with `CMARK_LOCK` makes multi-threaded calls 100% deterministic.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) static CMARK_LOCK: Mutex<()> = Mutex::new(());
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn ensure_cmark_gfm_initialized() {
     CMARK_INIT.call_once(|| unsafe {
         cmark_gfm_core_extensions_ensure_registered();
@@ -113,7 +122,6 @@ pub const DEFAULT_GFM_EXTENSIONS: &[&str] = &[
 
 /// Renders Markdown to HTML using the upstream `cmark-gfm` specification parser
 /// with the requested GFM syntax extensions.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn render_markdown_to_html(markdown: &str, extensions: &[&str]) -> String {
     ensure_cmark_gfm_initialized();
     let _guard = CMARK_LOCK
@@ -130,17 +138,7 @@ pub fn render_markdown_to_html(markdown: &str, extensions: &[&str]) -> String {
         if parser.is_null() {
             return String::new();
         }
-        for &ext_name in extensions {
-            if ext_name == "footnotes" || ext_name.is_empty() {
-                continue;
-            }
-            if let Ok(c_name) = CString::new(ext_name) {
-                let ext = cmark_find_syntax_extension(c_name.as_ptr());
-                if !ext.is_null() {
-                    cmark_parser_attach_syntax_extension(parser, ext);
-                }
-            }
-        }
+        attach_extensions(parser, extensions);
         cmark_parser_feed(parser, markdown.as_ptr() as *const c_char, markdown.len());
         let doc = cmark_parser_finish(parser);
         let syntax_exts = cmark_parser_get_syntax_extensions(parser);
@@ -161,9 +159,18 @@ pub fn render_markdown_to_html(markdown: &str, extensions: &[&str]) -> String {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn render_markdown_to_html(_markdown: &str, _extensions: &[&str]) -> String {
-    String::new()
+pub(crate) unsafe fn attach_extensions(parser: *mut CmarkParser, extensions: &[&str]) {
+    for &ext_name in extensions {
+        if ext_name == "footnotes" || ext_name.is_empty() {
+            continue;
+        }
+        if let Ok(c_name) = CString::new(ext_name) {
+            let ext = cmark_find_syntax_extension(c_name.as_ptr());
+            if !ext.is_null() {
+                cmark_parser_attach_syntax_extension(parser, ext);
+            }
+        }
+    }
 }
 
 /// Renders GitHub Flavored Markdown (with all 5 standard GFM extensions enabled) to HTML.
