@@ -1,12 +1,63 @@
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn main() {
-    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32") {
-        return;
+fn command_succeeds(program: &Path, arg: &str) -> bool {
+    Command::new(program)
+        .arg(arg)
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
+fn resolve_c_toolchain() -> Option<(PathBuf, Vec<String>, PathBuf)> {
+    let is_wasm = env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32");
+    if !is_wasm {
+        return Some((PathBuf::from("cc"), Vec::new(), PathBuf::from("ar")));
     }
+
+    if let Ok(wasi_sdk) = env::var("WASI_SDK_PATH") {
+        let sdk_dir = PathBuf::from(wasi_sdk);
+        let clang = sdk_dir.join("bin/wasm32-wasip2-clang");
+        let ar = sdk_dir.join("bin/llvm-ar");
+        let sysroot = sdk_dir.join("share/wasi-sysroot");
+        if clang.exists() && ar.exists() {
+            return Some((
+                clang,
+                vec![
+                    "--target=wasm32-wasip2".to_string(),
+                    format!("--sysroot={}", sysroot.display()),
+                ],
+                ar,
+            ));
+        }
+    }
+
+    let cc = env::var_os("CC_wasm32_wasip2")
+        .or_else(|| env::var_os("CC_wasm32_wasi"))
+        .map_or_else(|| PathBuf::from("wasm32-wasip2-clang"), PathBuf::from);
+    if !command_succeeds(&cc, "--version") {
+        return None;
+    }
+
+    let ar = env::var_os("AR_wasm32_wasip2")
+        .or_else(|| env::var_os("AR_wasm32_wasi"))
+        .map_or_else(|| PathBuf::from("llvm-ar"), PathBuf::from);
+    if !command_succeeds(&ar, "--version") {
+        return None;
+    }
+
+    Some((cc, vec!["--target=wasm32-wasip2".to_string()], ar))
+}
+
+fn main() {
+    println!("cargo:rerun-if-env-changed=WASI_SDK_PATH");
+    println!("cargo:rerun-if-env-changed=CC_wasm32_wasip2");
+    println!("cargo:rerun-if-env-changed=AR_wasm32_wasip2");
+
+    let Some((cc_bin, target_flags, ar_bin)) = resolve_c_toolchain() else {
+        return;
+    };
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let repo_root = manifest_dir.join("../..");
@@ -52,7 +103,8 @@ fn main() {
                 .and_then(|s| s.to_str())
                 .expect("valid C file stem");
             let obj_path = out_dir.join(format!("cmark_{stem}.o"));
-            let status = Command::new("cc")
+            let status = Command::new(&cc_bin)
+                .args(&target_flags)
                 .args([
                     "-std=c99",
                     "-O2",
@@ -69,21 +121,28 @@ fn main() {
                 .arg("-o")
                 .arg(&obj_path)
                 .status()
-                .expect("Failed to invoke cc for cmark_gfm");
-            assert!(status.success(), "cc failed compiling {}", path.display());
+                .expect("Failed to invoke C compiler for cmark_gfm");
+            assert!(
+                status.success(),
+                "C compiler failed compiling {}",
+                path.display()
+            );
             obj_files.push(obj_path);
         }
     }
 
     let lib_path = out_dir.join("libcmark_gfm_cargo.a");
     let _ = fs::remove_file(&lib_path);
-    let status = Command::new("ar")
+    let status = Command::new(&ar_bin)
         .arg("rcs")
         .arg(&lib_path)
         .args(&obj_files)
         .status()
-        .expect("Failed to invoke ar for libcmark_gfm_cargo.a");
-    assert!(status.success(), "ar failed creating libcmark_gfm_cargo.a");
+        .expect("Failed to invoke archiver for libcmark_gfm_cargo.a");
+    assert!(
+        status.success(),
+        "archiver failed creating libcmark_gfm_cargo.a"
+    );
 
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=cmark_gfm_cargo");
