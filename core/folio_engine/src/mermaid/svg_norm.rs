@@ -1,4 +1,4 @@
-use crate::markdown::inline_helpers::{extract_xml_attr, remove_xml_attr};
+use crate::markdown::xml_attr::{extract_xml_attr, remove_xml_attr};
 
 /// Ensures an inline or fenced `<svg>...</svg>` string has a valid `xmlns` attribute,
 /// explicit pixel `width` and `height` attributes (replacing percentage widths such as

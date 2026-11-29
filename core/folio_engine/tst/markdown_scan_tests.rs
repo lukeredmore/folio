@@ -72,6 +72,34 @@ fn test_gfm_table_splitting_with_code_pipes_and_escaped_pipes() {
         cells,
         vec!["`a | b`", "Escaped | pipe", "$|x|$", "Plain   cell"]
     );
+
+    let full_table = format!(
+        "{row}\n| :--- | :---: | ---: | --- |\n| `c || d` | a \\| b | $|y| + |z|$ | ok |\n"
+    );
+    let doc = folio_engine::parse_markdown_syntax_default(&full_table);
+    let tables: Vec<_> = doc
+        .blocks
+        .iter()
+        .filter_map(|b| match &b.kind {
+            folio_engine::SyntaxBlockKind::Table {
+                is_tentative_single_row,
+                alignments,
+                rows,
+            } => Some((*is_tentative_single_row, alignments.clone(), rows.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tables.len(), 1);
+    assert!(!tables[0].0);
+    assert_eq!(tables[0].2.len(), 3);
+    assert_eq!(
+        tables[0].2[0].column_texts(),
+        vec!["`a | b`", "Escaped | pipe", "$|x|$", "Plain   cell"]
+    );
+    assert_eq!(
+        tables[0].2[2].column_texts(),
+        vec!["`c || d`", "a | b", "$|y| + |z|$", "ok"]
+    );
 }
 
 #[test]

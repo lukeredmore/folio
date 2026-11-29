@@ -97,3 +97,15 @@ fn artifact_exports_zed_editor_and_slash_command_symbols() {
         assert!(bytes.windows(marker.len()).any(|window| window == marker));
     }
 }
+
+#[test]
+fn artifact_embeds_cmark_gfm_extensions_without_wasm_stubs() {
+    let bytes = extension_wasm();
+    for ext in [b"strikethrough".as_slice(), b"autolink", b"tasklist"] {
+        assert!(
+            bytes.windows(ext.len()).any(|window| window == ext),
+            "expected cmark-gfm extension `{}` linked into extension.wasm",
+            std::str::from_utf8(ext).unwrap_or("")
+        );
+    }
+}

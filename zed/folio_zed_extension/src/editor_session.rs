@@ -7,6 +7,7 @@ use crate::theme_sync::ZedThemeOverrides;
 use folio_engine::markdown::{
     analyze_markdown_document_with_options, compute_newline_continuation,
     replace_code_fence_language, MarkdownBlockDecorationKind, NewlineAction, OutlineHeadingItem,
+    TaskCheckboxSpan,
 };
 use folio_engine::stats::DocumentStats;
 use std::ops::Range;
@@ -18,6 +19,7 @@ pub struct FolioZedRenderFrame {
     pub block_decorations: Vec<ZedBlockDecoration>,
     pub display_math_canvases: Vec<(Range<usize>, GpuiMathCanvasDescriptor)>,
     pub inline_math_canvases: Vec<(Range<usize>, GpuiMathCanvasDescriptor)>,
+    pub task_checkboxes: Vec<TaskCheckboxSpan>,
     pub outline: Vec<OutlineHeadingItem>,
     pub stats: DocumentStats,
     pub theme: ZedThemeOverrides,
@@ -76,6 +78,7 @@ impl FolioZedModSession {
                 block_decorations: Vec::new(),
                 display_math_canvases: Vec::new(),
                 inline_math_canvases: Vec::new(),
+                task_checkboxes: Vec::new(),
                 outline: raw_analysis.headings,
                 stats,
                 theme,
@@ -131,6 +134,7 @@ impl FolioZedModSession {
             block_decorations,
             display_math_canvases,
             inline_math_canvases,
+            task_checkboxes: analysis.task_checkboxes,
             outline: analysis.headings,
             stats,
             theme,
