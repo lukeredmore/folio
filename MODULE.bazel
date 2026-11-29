@@ -62,7 +62,18 @@ crate.from_specs(
 use_repo(crate, "crates", "crates_wasm")
 
 upstream = use_extension("//third_party:upstream_deps.bzl", "upstream_deps")
-use_repo(upstream, "cmark_gfm", "markdown_spec", "swift_math")
+use_repo(
+    upstream,
+    "cmark_gfm",
+    "markdown_spec",
+    "swift_math",
+    "wasi_sdk_linux_arm64",
+    "wasi_sdk_linux_x86_64",
+    "wasi_sdk_macos_arm64",
+    "wasi_sdk_macos_x86_64",
+)
+
+register_toolchains("//third_party/wasi_sdk:all")
 
 # Editor indexing: sourcekit-lsp talks to Bazel through sourcekit-bazel-bsp.
 # The prebuilt binary avoids the module's default SwiftPM build, which needs network access.

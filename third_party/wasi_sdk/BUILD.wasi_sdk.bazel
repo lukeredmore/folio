@@ -1,0 +1,160 @@
+load("@bazel_skylib//rules/directory:directory.bzl", "directory")
+load("@bazel_skylib//rules/directory:subdirectory.bzl", "subdirectory")
+load("@rules_cc//cc/toolchains:args.bzl", "cc_args")
+load("@rules_cc//cc/toolchains:feature.bzl", "cc_feature")
+load("@rules_cc//cc/toolchains:tool.bzl", "cc_tool")
+load("@rules_cc//cc/toolchains:tool_map.bzl", "cc_tool_map")
+load("@rules_cc//cc/toolchains:toolchain.bzl", "cc_toolchain")
+
+package(default_visibility = ["//visibility:public"])
+
+directory(
+    name = "sdk_root",
+    srcs = glob(
+        [
+            "include/**",
+            "lib/clang/**",
+            "share/wasi-sysroot/**",
+        ],
+        allow_empty = True,
+    ),
+)
+
+subdirectory(
+    name = "sysroot",
+    parent = ":sdk_root",
+    path = "share/wasi-sysroot",
+)
+
+filegroup(
+    name = "compiler_data",
+    srcs = glob([
+        "bin/**",
+        "lib/clang/**",
+        "share/wasi-sysroot/**",
+    ]),
+)
+
+filegroup(
+    name = "bin_data",
+    srcs = glob(["bin/**"]),
+)
+
+cc_tool(
+    name = "clang",
+    src = "bin/wasm32-wasip2-clang",
+    allowlist_include_directories = [":sdk_root"],
+    data = [":compiler_data"],
+)
+
+cc_tool(
+    name = "clang_plus_plus",
+    src = "bin/wasm32-wasip2-clang++",
+    allowlist_include_directories = [":sdk_root"],
+    data = [":compiler_data"],
+)
+
+cc_tool(
+    name = "llvm_ar",
+    src = "bin/llvm-ar",
+    data = [":bin_data"],
+)
+
+cc_tool(
+    name = "llvm_strip",
+    src = "bin/llvm-strip",
+    data = [":bin_data"],
+)
+
+cc_tool(
+    name = "llvm_objcopy",
+    src = "bin/llvm-objcopy",
+    data = [":bin_data"],
+)
+
+cc_tool_map(
+    name = "tool_map",
+    tools = {
+        "@rules_cc//cc/toolchains/actions:ar_actions": ":llvm_ar",
+        "@rules_cc//cc/toolchains/actions:assembly_actions": ":clang",
+        "@rules_cc//cc/toolchains/actions:c_compile": ":clang",
+        "@rules_cc//cc/toolchains/actions:cpp_compile_actions": ":clang_plus_plus",
+        "@rules_cc//cc/toolchains/actions:link_actions": ":clang_plus_plus",
+        "@rules_cc//cc/toolchains/actions:objcopy_embed_data": ":llvm_objcopy",
+        "@rules_cc//cc/toolchains/actions:strip": ":llvm_strip",
+    },
+)
+
+cc_args(
+    name = "wasi_compile_args",
+    actions = ["@rules_cc//cc/toolchains/actions:compile_actions"],
+    args = [
+        "--target=wasm32-wasip2",
+        "--sysroot={sysroot}",
+        "-no-canonical-prefixes",
+    ],
+    data = [":sysroot"],
+    format = {"sysroot": ":sysroot"},
+)
+
+cc_args(
+    name = "wasi_link_args",
+    actions = ["@rules_cc//cc/toolchains/actions:link_actions"],
+    args = [
+        "--target=wasm32-wasip2",
+        "--sysroot={sysroot}",
+    ],
+    data = [":sysroot"],
+    format = {"sysroot": ":sysroot"},
+)
+
+cc_args(
+    name = "opt_compile_args",
+    actions = ["@rules_cc//cc/toolchains/actions:compile_actions"],
+    args = [
+        "-O2",
+        "-DNDEBUG",
+    ],
+)
+
+cc_feature(
+    name = "opt_feature",
+    args = [":opt_compile_args"],
+    overrides = "@rules_cc//cc/toolchains/features:opt",
+)
+
+cc_args(
+    name = "dbg_compile_args",
+    actions = ["@rules_cc//cc/toolchains/actions:compile_actions"],
+    args = [
+        "-g",
+        "-O0",
+    ],
+)
+
+cc_feature(
+    name = "dbg_feature",
+    args = [":dbg_compile_args"],
+    overrides = "@rules_cc//cc/toolchains/features:dbg",
+)
+
+cc_toolchain(
+    name = "cc_toolchain",
+    args = [
+        ":wasi_compile_args",
+        ":wasi_link_args",
+    ],
+    compiler = "clang",
+    cpu = "wasm32",
+    enabled_features = [
+        "@rules_cc//cc/toolchains/args:experimental_replace_legacy_action_config_features",
+    ],
+    known_features = [
+        ":dbg_feature",
+        ":opt_feature",
+    ],
+    supports_param_files = True,
+    target_libc = "wasi",
+    target_system_name = "wasm32-wasip2",
+    tool_map = ":tool_map",
+)

@@ -1,4 +1,6 @@
-"""Bazel module extension for fetching upstream cmark-gfm C sources and Markdown spec test fixtures."""
+"""Bazel module extension for fetching upstream cmark-gfm C sources, WASI SDK, and Markdown spec test fixtures."""
+
+load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
 CMARK_GFM_REF = "0.29.0.gfm.13"
 CMARK_GFM_URL = "https://github.com/github/cmark-gfm/archive/{}.tar.gz".format(CMARK_GFM_REF)
@@ -274,10 +276,44 @@ swift_math_repository = repository_rule(
     attrs = {},
 )
 
+WASI_SDK_TAG = "wasi-sdk-34"
+WASI_SDK_VERSION = "34.0"
+
+WASI_SDK_ARCHIVES = {
+    "wasi_sdk_linux_arm64": (
+        "arm64-linux",
+        "f7e243dff54d60bcc576e94d6166b69f410f2500ae4a9ceef34315be10e77971",
+    ),
+    "wasi_sdk_linux_x86_64": (
+        "x86_64-linux",
+        "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4",
+    ),
+    "wasi_sdk_macos_arm64": (
+        "arm64-macos",
+        "9c59398106b417f8f14913380fdf0097a8cc0ff4af9eb3ce0065a859e88d49e9",
+    ),
+    "wasi_sdk_macos_x86_64": (
+        "x86_64-macos",
+        "87d27fa8adc68dee59bfbf2e22a6d34ef717c34d6bf1d8af2a56fc929d9ce0eb",
+    ),
+}
+
 def _upstream_deps_impl(_module_ctx):
     cmark_gfm_repository(name = "cmark_gfm")
     markdown_spec_repository(name = "markdown_spec")
     swift_math_repository(name = "swift_math")
+    for repo_name, (host_arch, sha256) in WASI_SDK_ARCHIVES.items():
+        stem = "wasi-sdk-{}-{}".format(WASI_SDK_VERSION, host_arch)
+        http_archive(
+            name = repo_name,
+            build_file = "//third_party/wasi_sdk:BUILD.wasi_sdk.bazel",
+            sha256 = sha256,
+            strip_prefix = stem,
+            url = "https://github.com/WebAssembly/wasi-sdk/releases/download/{}/{}.tar.gz".format(
+                WASI_SDK_TAG,
+                stem,
+            ),
+        )
 
 upstream_deps = module_extension(
     implementation = _upstream_deps_impl,

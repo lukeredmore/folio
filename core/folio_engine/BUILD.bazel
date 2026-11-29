@@ -13,14 +13,11 @@ exports_files([
 ENGINE_SRCS = glob(["src/**/*.rs"])
 
 ENGINE_DEPS = [
+    "@cmark_gfm//:cmark_gfm",
     "@crates//:biblatex",
     "@crates//:latex-rust",
     "@crates//:merman",
-] + select({
-    # The wasm build stubs out cmark (see src/markdown/cmark_sys.rs).
-    "@platforms//cpu:wasm32": [],
-    "//conditions:default": ["@cmark_gfm//:cmark_gfm"],
-})
+]
 
 # Native Rust library consumed by Zed extension crate (//zed/folio_zed_extension)
 rust_library(

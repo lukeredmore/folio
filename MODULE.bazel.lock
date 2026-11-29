@@ -243,9 +243,11 @@
   "moduleExtensions": {
     "//third_party:upstream_deps.bzl%upstream_deps": {
       "general": {
-        "bzlTransitiveDigest": "tfBNofoHjcW1uBCWdx1qZBFLjEtBNeI2xedwV1jiwt8=",
+        "bzlTransitiveDigest": "xw1/8mpjDBg0gZ3MyZs+zpNKVczy38uzsDXwwygw/Z0=",
         "usagesDigest": "HBVAk9P3cU5ZIw4jY5O0aXhEvgKlxSfQ1R8eFii6jSY=",
-        "recordedInputs": [],
+        "recordedInputs": [
+          "REPO_MAPPING:,bazel_tools bazel_tools"
+        ],
         "generatedRepoSpecs": {
           "cmark_gfm": {
             "repoRuleId": "@@//third_party:upstream_deps.bzl%cmark_gfm_repository",
@@ -258,6 +260,42 @@
           "swift_math": {
             "repoRuleId": "@@//third_party:upstream_deps.bzl%swift_math_repository",
             "attributes": {}
+          },
+          "wasi_sdk_linux_arm64": {
+            "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
+            "attributes": {
+              "build_file": "@@//third_party/wasi_sdk:BUILD.wasi_sdk.bazel",
+              "sha256": "f7e243dff54d60bcc576e94d6166b69f410f2500ae4a9ceef34315be10e77971",
+              "strip_prefix": "wasi-sdk-34.0-arm64-linux",
+              "url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-arm64-linux.tar.gz"
+            }
+          },
+          "wasi_sdk_linux_x86_64": {
+            "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
+            "attributes": {
+              "build_file": "@@//third_party/wasi_sdk:BUILD.wasi_sdk.bazel",
+              "sha256": "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4",
+              "strip_prefix": "wasi-sdk-34.0-x86_64-linux",
+              "url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz"
+            }
+          },
+          "wasi_sdk_macos_arm64": {
+            "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
+            "attributes": {
+              "build_file": "@@//third_party/wasi_sdk:BUILD.wasi_sdk.bazel",
+              "sha256": "9c59398106b417f8f14913380fdf0097a8cc0ff4af9eb3ce0065a859e88d49e9",
+              "strip_prefix": "wasi-sdk-34.0-arm64-macos",
+              "url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-arm64-macos.tar.gz"
+            }
+          },
+          "wasi_sdk_macos_x86_64": {
+            "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
+            "attributes": {
+              "build_file": "@@//third_party/wasi_sdk:BUILD.wasi_sdk.bazel",
+              "sha256": "87d27fa8adc68dee59bfbf2e22a6d34ef717c34d6bf1d8af2a56fc929d9ce0eb",
+              "strip_prefix": "wasi-sdk-34.0-x86_64-macos",
+              "url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-macos.tar.gz"
+            }
           }
         }
       }
