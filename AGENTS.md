@@ -44,6 +44,8 @@ bazel run //:folio -- path/to/file.md:10:1
 bazel run //:install_zed_extension
 bazel build --config=release //:FolioDmg //:folio_zed_extension
 bazel run //tools:setup_sourcekit_bsp  # Swift indexing for sourcekit-lsp; see README.md
+bazel run //tools:install_git_hooks    # Auto-clean orphaned worktree build files on branch delete/merge
+bazel run //tools:cleanup_worktree_builds -- --dry-run
 ```
 
 Both `bazel run` launchers accept the full `folio` CLI interface (`[path[:line[:column]] ...]`, directories, `.`, `~`, `file://`, `--help`, `--version`) and resolve relative paths against your shell's working directory (`BUILD_WORKING_DIRECTORY`).
