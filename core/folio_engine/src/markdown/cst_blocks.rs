@@ -2,7 +2,8 @@ use std::ops::Range;
 
 use super::line_index::{strip_line_containers, LineIndex};
 use super::syntax::{
-    InnerAtxHeadingSpan, ListIndentSpec, SyntaxBlock, SyntaxBlockKind, SyntaxSubLine,
+    DisplayMathLineRole, InnerAtxHeadingSpan, ListIndentSpec, SyntaxBlock, SyntaxBlockKind,
+    SyntaxSubLine,
 };
 
 pub(crate) struct AtxLineParts {
@@ -144,6 +145,9 @@ pub(crate) fn build_blockquote_block(
         let Some(info) = line_index.line(ln) else {
             continue;
         };
+        if info.over_max_len {
+            continue;
+        }
         let line_str = &markdown[info.content_byte_range.clone()];
         let Some((nest, marker_len)) = parse_blockquote_prefix(line_str) else {
             continue;
@@ -154,8 +158,10 @@ pub(crate) fn build_blockquote_block(
         let ls = info.content_byte_range.start;
         let body_start = ls + marker_len;
         let body_end = info.content_byte_range.end;
-        let inner_atx =
-            parse_atx_slice(&line_str[marker_len..], body_start).map(|parts| InnerAtxHeadingSpan {
+        let inner_slice = &line_str[marker_len..];
+        let inner_atx = parse_atx_slice(inner_slice, body_start)
+            .filter(|parts| parts.prefix_bytes.end < body_end)
+            .map(|parts| InnerAtxHeadingSpan {
                 level: parts.level,
                 prefix_bytes: parts.prefix_bytes,
                 title_bytes: parts.title_bytes,
@@ -178,6 +184,8 @@ pub(crate) fn build_blockquote_block(
         start_line: s_ln,
         end_line: last_ln,
         prefix_max_end_line: 0,
+        in_blockquote: false,
+        in_webview_html_block: false,
         byte_range: s_info.byte_range.start..e_info.byte_range.end,
         content_byte_range: s_info.content_byte_range.start..e_info.content_byte_range.end,
         kind: SyntaxBlockKind::Blockquote {
@@ -211,6 +219,9 @@ pub(crate) fn build_list_item_block(
     cfg: &ListItemConfig,
 ) -> Option<ParsedListItemLine> {
     let s_info = line_index.line(start_line)?;
+    if s_info.over_max_len {
+        return None;
+    }
     let e_info = line_index.line(end_line)?;
     let raw_bytes = &markdown.as_bytes()[s_info.content_byte_range.clone()];
     let stripped = strip_line_containers(raw_bytes, cfg.bq_depth, &cfg.parent_list_indents);
@@ -269,6 +280,8 @@ pub(crate) fn build_list_item_block(
         start_line,
         end_line,
         prefix_max_end_line: 0,
+        in_blockquote: cfg.bq_depth > 0,
+        in_webview_html_block: false,
         byte_range: s_info.byte_range.start..e_info.byte_range.end,
         content_byte_range: s_info.content_byte_range.start..e_info.content_byte_range.end,
         kind: SyntaxBlockKind::ListItem {
@@ -380,8 +393,12 @@ pub(crate) fn build_fenced_code_block(
 ) -> Option<SyntaxBlock> {
     let (fence_char, fence_len, fence_offset, language) = fence_meta;
     let s_info = line_index.line(start_line)?;
+    if s_info.over_max_len {
+        return None;
+    }
     let e_info = line_index.line(end_line)?;
     let has_closing_fence = end_line > start_line
+        && !e_info.over_max_len
         && is_closing_fence_after_containers(
             &markdown.as_bytes()[e_info.content_byte_range.clone()],
             bq_depth,
@@ -395,6 +412,13 @@ pub(crate) fn build_fenced_code_block(
         end_line
     };
 
+    let open_raw = &markdown.as_bytes()[s_info.content_byte_range.clone()];
+    let open_leading_spaces = open_raw
+        .iter()
+        .take_while(|&&b| b == b' ')
+        .count()
+        .min(usize::from(u16::MAX)) as u16;
+
     let mut body_lines = Vec::new();
     let mut raw_body_slices = Vec::new();
     for ln in (start_line + 1)..=body_end_line {
@@ -402,6 +426,11 @@ pub(crate) fn build_fenced_code_block(
             continue;
         };
         let lb = &markdown.as_bytes()[info.content_byte_range.clone()];
+        let raw_leading = lb
+            .iter()
+            .take_while(|&&b| b == b' ')
+            .count()
+            .min(usize::from(u16::MAX)) as u16;
         let stripped = strip_line_containers(lb, bq_depth, list_indents);
         let rest = &lb[stripped.content_start_byte..];
         let drop_spaces = rest
@@ -413,6 +442,7 @@ pub(crate) fn build_fenced_code_block(
         let code_end = info.content_byte_range.end;
         body_lines.push(SyntaxSubLine::CodeLine {
             line_number: ln,
+            leading_spaces: raw_leading,
             stripped_prefix_bytes: info.content_byte_range.start..code_start,
             body_bytes: code_start..code_end,
         });
@@ -424,6 +454,8 @@ pub(crate) fn build_fenced_code_block(
         ListIndentSpec {
             indent_cols: cols,
             nest_level: (cols / 2).min(u32::from(u8::MAX)) as u8,
+            is_ordered: false,
+            is_task: false,
         }
     });
 
@@ -431,6 +463,8 @@ pub(crate) fn build_fenced_code_block(
         start_line,
         end_line,
         prefix_max_end_line: 0,
+        in_blockquote: bq_depth > 0,
+        in_webview_html_block: false,
         byte_range: s_info.byte_range.start..e_info.byte_range.end,
         content_byte_range: s_info.content_byte_range.start..e_info.content_byte_range.end,
         kind: SyntaxBlockKind::FencedCode {
@@ -438,7 +472,7 @@ pub(crate) fn build_fenced_code_block(
             language,
             fence_char,
             fence_len: fence_len.min(usize::from(u16::MAX)) as u16,
-            fence_offset: fence_offset.min(usize::from(u16::MAX)) as u16,
+            fence_offset: open_leading_spaces,
             open_fence_bytes: s_info.content_byte_range.clone(),
             close_fence_bytes: has_closing_fence.then(|| e_info.content_byte_range.clone()),
             body_lines,
@@ -487,6 +521,8 @@ pub(crate) fn build_indented_code_block(
         start_line,
         end_line,
         prefix_max_end_line: 0,
+        in_blockquote: bq_depth > 0,
+        in_webview_html_block: false,
         byte_range: s_info.byte_range.start..e_info.byte_range.end,
         content_byte_range: s_info.content_byte_range.start..e_info.content_byte_range.end,
         kind: SyntaxBlockKind::IndentedCode {
@@ -533,8 +569,16 @@ pub(crate) fn prescan_display_math_and_svg_blocks(
             ln += 1;
             continue;
         };
+        if info.over_max_len {
+            ln += 1;
+            continue;
+        }
         let trimmed = env.markdown[info.content_byte_range.clone()].trim();
-        if trimmed.starts_with("<svg") {
+        if trimmed
+            .as_bytes()
+            .get(..4)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"<svg"))
+        {
             if let Some(next_ln) = try_consume_svg_block(&env, ln, extension_leaf_mask, blocks) {
                 ln = next_ln;
                 continue;
@@ -555,19 +599,28 @@ fn try_consume_svg_block(
     blocks: &mut Vec<SyntaxBlock>,
 ) -> Option<u32> {
     let s_info = env.line_index.line(start_ln)?;
-    let first_trimmed = env.markdown[s_info.content_byte_range.clone()].trim();
-    if first_trimmed.contains("</svg>") {
-        let (norm_svg, width, height) = crate::mermaid::normalize_svg_markup(first_trimmed)?;
+    let first_line = &env.markdown[s_info.content_byte_range.clone()];
+    let first_trimmed = first_line.trim();
+    let lower_first = first_trimmed.to_ascii_lowercase();
+    if lower_first.contains("</svg>") || lower_first.ends_with("/>") {
+        let norm = crate::mermaid::normalize_svg_markup(first_trimmed);
+        let (normalized_svg, width, height) = match norm {
+            Some((s, w, h)) => (Some(s), w, h),
+            None => (None, 0.0, 0.0),
+        };
         extension_leaf_mask[start_ln as usize] = true;
         blocks.push(SyntaxBlock {
             start_line: start_ln,
             end_line: start_ln,
             prefix_max_end_line: 0,
+            in_blockquote: false,
+            in_webview_html_block: false,
             byte_range: s_info.byte_range.clone(),
             content_byte_range: s_info.content_byte_range.clone(),
             kind: SyntaxBlockKind::RawSvgBlock {
                 is_single_line: true,
-                normalized_svg: norm_svg,
+                raw_svg_source: first_trimmed.to_string(),
+                normalized_svg,
                 width,
                 height,
             },
@@ -576,7 +629,7 @@ fn try_consume_svg_block(
     }
 
     let mut cur = start_ln + 1;
-    let mut raw_lines = vec![&env.markdown[s_info.content_byte_range.clone()]];
+    let mut raw_lines = vec![first_line];
     let mut closed_at = None;
     while cur <= env.total_lines
         && !env
@@ -588,7 +641,7 @@ fn try_consume_svg_block(
         if let Some(c_info) = env.line_index.line(cur) {
             let line_str = &env.markdown[c_info.content_byte_range.clone()];
             raw_lines.push(line_str);
-            if line_str.trim().contains("</svg>") {
+            if line_str.to_ascii_lowercase().contains("</svg>") {
                 closed_at = Some(cur);
                 break;
             }
@@ -596,30 +649,35 @@ fn try_consume_svg_block(
         cur += 1;
     }
 
-    let end_ln = closed_at.unwrap_or(env.total_lines);
-    for m in start_ln..=end_ln {
+    let close_ln = closed_at?;
+    for m in start_ln..=close_ln {
         extension_leaf_mask[m as usize] = true;
     }
-    if let Some(close_ln) = closed_at {
-        let raw_svg = raw_lines.join("\n");
-        if let Some((norm_svg, width, height)) = crate::mermaid::normalize_svg_markup(&raw_svg) {
-            let e_info = env.line_index.line(close_ln)?;
-            blocks.push(SyntaxBlock {
-                start_line: start_ln,
-                end_line: close_ln,
-                prefix_max_end_line: 0,
-                byte_range: s_info.byte_range.start..e_info.byte_range.end,
-                content_byte_range: s_info.content_byte_range.start..e_info.content_byte_range.end,
-                kind: SyntaxBlockKind::RawSvgBlock {
-                    is_single_line: false,
-                    normalized_svg: norm_svg,
-                    width,
-                    height,
-                },
-            });
-        }
-    }
-    Some(end_ln + 1)
+    let raw_svg = raw_lines.join("\n");
+    let raw_svg_source = raw_svg.trim().to_string();
+    let norm = crate::mermaid::normalize_svg_markup(&raw_svg);
+    let (normalized_svg, width, height) = match norm {
+        Some((s, w, h)) => (Some(s), w, h),
+        None => (None, 0.0, 0.0),
+    };
+    let e_info = env.line_index.line(close_ln)?;
+    blocks.push(SyntaxBlock {
+        start_line: start_ln,
+        end_line: close_ln,
+        prefix_max_end_line: 0,
+        in_blockquote: false,
+        in_webview_html_block: false,
+        byte_range: s_info.byte_range.start..e_info.byte_range.end,
+        content_byte_range: s_info.content_byte_range.start..e_info.content_byte_range.end,
+        kind: SyntaxBlockKind::RawSvgBlock {
+            is_single_line: false,
+            raw_svg_source,
+            normalized_svg,
+            width,
+            height,
+        },
+    });
+    Some(close_ln + 1)
 }
 
 fn consume_display_math_block(
@@ -639,6 +697,8 @@ fn consume_display_math_block(
             start_line: start_ln,
             end_line: start_ln,
             prefix_max_end_line: 0,
+            in_blockquote: false,
+            in_webview_html_block: false,
             byte_range: s_info.byte_range.clone(),
             content_byte_range: s_info.content_byte_range.clone(),
             kind: SyntaxBlockKind::DisplayMath {
@@ -646,7 +706,12 @@ fn consume_display_math_block(
                 is_single_line: true,
                 open_delim_bytes: s_info.content_byte_range.clone(),
                 close_delim_bytes: None,
+                multiline_latex: latex.clone(),
                 latex,
+                lines: vec![SyntaxSubLine::DisplayMathLine {
+                    line_number: start_ln,
+                    role: DisplayMathLineRole::SingleLine,
+                }],
             },
         });
         return start_ln + 1;
@@ -656,6 +721,10 @@ fn consume_display_math_block(
     if !after_open.trim().is_empty() {
         math_lines.push(after_open.trim());
     }
+    let mut sub_lines = vec![SyntaxSubLine::DisplayMathLine {
+        line_number: start_ln,
+        role: DisplayMathLineRole::OpenDelimiter,
+    }];
     let mut cur = start_ln + 1;
     let mut closed_at = None;
     while cur <= env.total_lines
@@ -668,10 +737,18 @@ fn consume_display_math_block(
         if let Some(c_info) = env.line_index.line(cur) {
             let line_str = &env.markdown[c_info.content_byte_range.clone()];
             if line_str.trim().starts_with("$$") {
+                sub_lines.push(SyntaxSubLine::DisplayMathLine {
+                    line_number: cur,
+                    role: DisplayMathLineRole::CloseDelimiter,
+                });
                 closed_at = Some(cur);
                 break;
             }
             math_lines.push(line_str);
+            sub_lines.push(SyntaxSubLine::DisplayMathLine {
+                line_number: cur,
+                role: DisplayMathLineRole::Body,
+            });
         }
         cur += 1;
     }
@@ -688,6 +765,8 @@ fn consume_display_math_block(
         start_line: start_ln,
         end_line: end_ln,
         prefix_max_end_line: 0,
+        in_blockquote: false,
+        in_webview_html_block: false,
         byte_range: s_info.byte_range.start..e_info.byte_range.end,
         content_byte_range: s_info.content_byte_range.start..e_info.content_byte_range.end,
         kind: SyntaxBlockKind::DisplayMath {
@@ -696,6 +775,8 @@ fn consume_display_math_block(
             open_delim_bytes: s_info.content_byte_range.clone(),
             close_delim_bytes,
             latex: math_lines.join(" ").trim().to_string(),
+            multiline_latex: math_lines.join("\n").trim().to_string(),
+            lines: sub_lines,
         },
     });
     end_ln + 1
@@ -712,10 +793,13 @@ pub(crate) fn try_parse_link_ref_def(
     list_indents: &[u32],
 ) -> Option<(u32, SyntaxBlock)> {
     let s_info = line_index.line(start_ln)?;
+    if s_info.over_max_len {
+        return None;
+    }
     let raw_b = &markdown.as_bytes()[s_info.content_byte_range.clone()];
     let stripped = strip_line_containers(raw_b, bq_depth, list_indents);
-    let rest = &markdown[s_info.content_byte_range.start + stripped.content_start_byte
-        ..s_info.content_byte_range.end];
+    let prefix_abs_start = s_info.content_byte_range.start + stripped.content_start_byte;
+    let rest = &markdown[prefix_abs_start..s_info.content_byte_range.end];
     let lead_sp = rest.bytes().take_while(|&b| b == b' ').count();
     if lead_sp + stripped.partial_tab_spaces > 3 {
         return None;
@@ -724,7 +808,7 @@ pub(crate) fn try_parse_link_ref_def(
     if !after_sp.starts_with('[') {
         return None;
     }
-    let label_open_abs = s_info.content_byte_range.start + stripped.content_start_byte + lead_sp;
+    let label_open_abs = prefix_abs_start + lead_sp;
     let close_rel = find_ref_label_close(&after_sp.as_bytes()[1..])?;
     let after_bracket = &after_sp[1 + close_rel + 1..];
     let rest_after_colon = after_bracket.strip_prefix(':')?;
@@ -732,28 +816,34 @@ pub(crate) fn try_parse_link_ref_def(
     if label_str.trim().is_empty() {
         return None;
     }
+    let colon_abs_end = label_open_abs + 1 + close_rel + 2;
+    let prefix_bytes = prefix_abs_start..colon_abs_end;
     let label_bytes = (label_open_abs + 1)..(label_open_abs + 1 + close_rel);
 
-    let trimmed_same_line = rest_after_colon.trim();
-    let (end_ln, dest_and_title) = if !trimmed_same_line.is_empty() {
-        (start_ln, trimmed_same_line)
+    let same_lead_ws = rest_after_colon.len() - rest_after_colon.trim_start().len();
+    let trimmed_same_line = rest_after_colon[same_lead_ws..].trim_end();
+    let (end_ln, dest_abs_base, dest_and_title) = if !trimmed_same_line.is_empty() {
+        (start_ln, colon_abs_end + same_lead_ws, trimmed_same_line)
     } else if start_ln < max_ln {
         let next_info = line_index.line(start_ln + 1)?;
+        if next_info.over_max_len {
+            return None;
+        }
         let next_b = &markdown.as_bytes()[next_info.content_byte_range.clone()];
         let next_stripped = strip_line_containers(next_b, bq_depth, list_indents);
-        let next_str = &markdown[next_info.content_byte_range.start
-            + next_stripped.content_start_byte
-            ..next_info.content_byte_range.end];
-        let t = next_str.trim();
+        let next_base = next_info.content_byte_range.start + next_stripped.content_start_byte;
+        let next_str = &markdown[next_base..next_info.content_byte_range.end];
+        let n_ws = next_str.len() - next_str.trim_start().len();
+        let t = next_str[n_ws..].trim_end();
         if t.is_empty() {
             return None;
         }
-        (start_ln + 1, t)
+        (start_ln + 1, next_base + n_ws, t)
     } else {
         return None;
     };
 
-    let (url, title) = parse_ref_dest_and_title(dest_and_title)?;
+    let parsed = parse_ref_dest_and_title(dest_and_title, dest_abs_base)?;
     let e_info = line_index.line(end_ln)?;
     Some((
         end_ln,
@@ -761,12 +851,17 @@ pub(crate) fn try_parse_link_ref_def(
             start_line: start_ln,
             end_line: end_ln,
             prefix_max_end_line: 0,
+            in_blockquote: bq_depth > 0,
+            in_webview_html_block: false,
             byte_range: s_info.byte_range.start..e_info.byte_range.end,
             content_byte_range: s_info.content_byte_range.start..e_info.content_byte_range.end,
             kind: SyntaxBlockKind::LinkRefDef {
+                prefix_bytes,
                 label_bytes,
-                url,
-                title,
+                dest_bytes: parsed.dest_bytes,
+                title_bytes: parsed.title_bytes,
+                url: parsed.url,
+                title: parsed.title,
             },
         },
     ))
@@ -785,22 +880,41 @@ fn find_ref_label_close(bytes: &[u8]) -> Option<usize> {
     None
 }
 
-fn parse_ref_dest_and_title(raw: &str) -> Option<(String, Option<String>)> {
-    let (url, rem) = if let Some(after_lt) = raw.strip_prefix('<') {
+struct ParsedRefDestTitle {
+    dest_bytes: Range<usize>,
+    title_bytes: Option<Range<usize>>,
+    url: String,
+    title: Option<String>,
+}
+
+fn parse_ref_dest_and_title(raw: &str, raw_abs_start: usize) -> Option<ParsedRefDestTitle> {
+    let (dest_raw_len, url, after_dest) = if let Some(after_lt) = raw.strip_prefix('<') {
         let gt = after_lt.find('>')?;
         if after_lt[..gt].contains('<') {
             return None;
         }
-        (after_lt[..gt].to_string(), after_lt[gt + 1..].trim())
+        let d_len = 1 + gt + 1;
+        (d_len, after_lt[..gt].to_string(), &raw[d_len..])
     } else {
         let end = raw.find(char::is_whitespace).unwrap_or(raw.len());
         if end == 0 {
             return None;
         }
-        (raw[..end].to_string(), raw[end..].trim())
+        (end, raw[..end].to_string(), &raw[end..])
     };
+    let dest_bytes = raw_abs_start..(raw_abs_start + dest_raw_len);
+    let ws_before_title = after_dest.len() - after_dest.trim_start().len();
+    let rem = after_dest[ws_before_title..].trim_end();
     if rem.is_empty() {
-        return Some((url, None));
+        return Some(ParsedRefDestTitle {
+            dest_bytes,
+            title_bytes: None,
+            url,
+            title: None,
+        });
+    }
+    if ws_before_title == 0 {
+        return None;
     }
     let bytes = rem.as_bytes();
     let close_ch = match bytes[0] {
@@ -810,7 +924,13 @@ fn parse_ref_dest_and_title(raw: &str) -> Option<(String, Option<String>)> {
         _ => return None,
     };
     if rem.len() >= 2 && bytes[rem.len() - 1] == close_ch {
-        Some((url, Some(rem[1..rem.len() - 1].to_string())))
+        let title_start = raw_abs_start + dest_raw_len + ws_before_title;
+        Some(ParsedRefDestTitle {
+            dest_bytes,
+            title_bytes: Some(title_start..(title_start + rem.len())),
+            url,
+            title: Some(rem[1..rem.len() - 1].to_string()),
+        })
     } else {
         None
     }

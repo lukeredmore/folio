@@ -11,6 +11,13 @@ pub struct MarkdownCheckpoint {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MarkdownParagraphSpan {
+    pub start_line: u32,
+    pub end_line: u32,
+    pub start_utf8_col: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableColumnAlignment {
     None,
     Left,
@@ -44,6 +51,25 @@ impl TableColumnAlignment {
 pub struct ListIndentSpec {
     pub indent_cols: u32,
     pub nest_level: u8,
+    pub is_ordered: bool,
+    pub is_task: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayMathLineRole {
+    SingleLine = 1,
+    OpenDelimiter = 2,
+    Body = 3,
+    CloseDelimiter = 4,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParagraphLineRecord {
+    pub line_number: u32,
+    pub leading_ws_bytes: Range<usize>,
+    pub leading_indent_cols: u16,
+    pub body_bytes: Range<usize>,
+    pub list_container: Option<ListIndentSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +85,7 @@ pub struct InnerAtxHeadingSpan {
 pub enum SyntaxSubLine {
     CodeLine {
         line_number: u32,
+        leading_spaces: u16,
         stripped_prefix_bytes: Range<usize>,
         body_bytes: Range<usize>,
     },
@@ -83,6 +110,10 @@ pub enum SyntaxSubLine {
     SetextTitleLine {
         line_number: u32,
         content_bytes: Range<usize>,
+    },
+    DisplayMathLine {
+        line_number: u32,
+        role: DisplayMathLineRole,
     },
 }
 
@@ -151,10 +182,13 @@ pub enum SyntaxBlockKind {
         open_delim_bytes: Range<usize>,
         close_delim_bytes: Option<Range<usize>>,
         latex: String,
+        multiline_latex: String,
+        lines: Vec<SyntaxSubLine>,
     },
     RawSvgBlock {
         is_single_line: bool,
-        normalized_svg: String,
+        raw_svg_source: String,
+        normalized_svg: Option<String>,
         width: f32,
         height: f32,
     },
@@ -184,16 +218,23 @@ pub enum SyntaxBlockKind {
         continuation_lines: Vec<SyntaxSubLine>,
     },
     LinkRefDef {
+        prefix_bytes: Range<usize>,
         label_bytes: Range<usize>,
+        dest_bytes: Range<usize>,
+        title_bytes: Option<Range<usize>>,
         url: String,
         title: Option<String>,
     },
     Table {
         is_tentative_single_row: bool,
+        has_closing_pipe: bool,
         alignments: Vec<TableColumnAlignment>,
         rows: Vec<SyntaxTableRow>,
     },
-    Paragraph,
+    Paragraph {
+        start_utf8_col: u32,
+        lines: Vec<ParagraphLineRecord>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -201,6 +242,8 @@ pub struct SyntaxBlock {
     pub start_line: u32,
     pub end_line: u32,
     pub prefix_max_end_line: u32,
+    pub in_blockquote: bool,
+    pub in_webview_html_block: bool,
     pub byte_range: Range<usize>,
     pub content_byte_range: Range<usize>,
     pub kind: SyntaxBlockKind,
@@ -273,6 +316,8 @@ pub enum SyntaxInlineKind {
         title: Option<String>,
         width: Option<u32>,
         height: Option<u32>,
+        explicit_width: Option<f32>,
+        explicit_height: Option<f32>,
     },
     HtmlPaired {
         tag: HtmlInlineTagKind,
@@ -287,6 +332,9 @@ pub struct SyntaxInline {
     pub start_line: u32,
     pub end_line: u32,
     pub prefix_max_end_line: u32,
+    pub in_table_cell: bool,
+    pub is_multiline_soft_joined: bool,
+    pub in_webview_html_block: bool,
     pub full_bytes: Range<usize>,
     pub open_bytes: Range<usize>,
     pub inner_bytes: Range<usize>,
@@ -295,6 +343,36 @@ pub struct SyntaxInline {
 }
 
 impl SyntaxInline {
+    #[must_use]
+    pub fn new(
+        line_index: &LineIndex,
+        full_bytes: Range<usize>,
+        open_bytes: Range<usize>,
+        inner_bytes: Range<usize>,
+        close_bytes: Range<usize>,
+        kind: SyntaxInlineKind,
+    ) -> Self {
+        let start_line = line_index.line_for_byte(full_bytes.start);
+        let end_line = if full_bytes.end > full_bytes.start {
+            line_index.line_for_byte(full_bytes.end - 1)
+        } else {
+            start_line
+        };
+        Self {
+            start_line,
+            end_line,
+            prefix_max_end_line: 0,
+            in_table_cell: false,
+            is_multiline_soft_joined: true,
+            in_webview_html_block: false,
+            full_bytes,
+            open_bytes,
+            inner_bytes,
+            close_bytes,
+            kind,
+        }
+    }
+
     #[must_use]
     pub fn full_utf16(&self, line_index: &LineIndex) -> Utf16Range {
         line_index.byte_range_to_utf16(self.full_bytes.clone())
@@ -327,6 +405,7 @@ pub enum SyntaxWhitespaceKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyntaxWhitespaceSpan {
     pub line_number: u32,
+    pub in_webview_html_block: bool,
     pub byte_range: Range<usize>,
     pub kind: SyntaxWhitespaceKind,
 }
@@ -335,6 +414,7 @@ pub struct SyntaxWhitespaceSpan {
 pub struct MarkdownSyntaxDocument {
     pub line_index: LineIndex,
     pub checkpoints: Vec<MarkdownCheckpoint>,
+    pub paragraphs: Vec<MarkdownParagraphSpan>,
     pub blocks: Vec<SyntaxBlock>,
     pub inlines: Vec<SyntaxInline>,
     pub whitespace_spans: Vec<SyntaxWhitespaceSpan>,

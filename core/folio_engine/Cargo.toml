@@ -31,6 +31,10 @@ name = "markdown_cst_tests"
 path = "tst/markdown_cst_tests.rs"
 
 [[test]]
+name = "markdown_ffi_tests"
+path = "tst/markdown_ffi_tests.rs"
+
+[[test]]
 name = "reflow_tests"
 path = "tst/reflow_tests.rs"
 

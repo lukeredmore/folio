@@ -1,5 +1,6 @@
 use std::cmp::Reverse;
 use std::ffi::CStr;
+use std::ops::Range;
 use std::os::raw::{c_char, c_int};
 
 use super::cmark_sys::{
@@ -21,19 +22,23 @@ use super::cmark_sys::{
 };
 use super::cst_blocks::{
     build_blockquote_block, build_fenced_code_block, build_indented_code_block,
-    build_list_item_block, is_closing_fence_after_containers, parse_atx_slice,
+    build_list_item_block, parse_atx_slice, parse_blockquote_prefix,
     prescan_display_math_and_svg_blocks, try_parse_link_ref_def, ListItemConfig,
 };
 use super::cst_inlines::{
-    collect_children_inlines, collect_plain_text, cstr_string, BlockTextMapper,
+    collect_children_inlines, collect_plain_text, cstr_string, BlockLineMapEntry, BlockTextMapper,
 };
-use super::cst_postpass::{collect_paragraph_whitespace, run_inline_postpasses};
+use super::cst_postpass::{
+    collect_paragraph_whitespace, collect_single_range_inactive_whitespace, run_inline_postpasses,
+    ProseLineKind, ProseLineSlice,
+};
 use super::html_block_classify::html_block_renders_in_webview;
-use super::line_index::{strip_line_containers, LineIndex, DEFAULT_MAX_STYLED_LINE_UTF16_LEN};
+use super::line_index::{strip_line_containers, LineIndex};
 use super::syntax::{
-    compute_block_prefix_max, compute_inline_prefix_max, MarkdownCheckpoint,
-    MarkdownSyntaxDocument, SyntaxBlock, SyntaxBlockKind, SyntaxInline, SyntaxSubLine,
-    SyntaxWhitespaceSpan, TableColumnAlignment,
+    compute_block_prefix_max, compute_inline_prefix_max, ListIndentSpec, MarkdownCheckpoint,
+    MarkdownParagraphSpan, MarkdownSyntaxDocument, ParagraphLineRecord, SyntaxBlock,
+    SyntaxBlockKind, SyntaxInline, SyntaxSubLine, SyntaxWhitespaceKind, SyntaxWhitespaceSpan,
+    TableColumnAlignment,
 };
 use super::tables::{
     is_gfm_table_candidate_line, is_gfm_table_delimiter_row, mask_table_pipes_for_cmark,
@@ -52,6 +57,9 @@ struct CstBuildState<'a> {
     line_index: &'a LineIndex,
     extension_leaf_mask: Vec<bool>,
     covered_lines: Vec<bool>,
+    list_start_lines: Vec<Option<Range<usize>>>,
+    blockquote_prose_lines: Vec<Option<(u8, Range<usize>, bool)>>,
+    paragraphs: Vec<MarkdownParagraphSpan>,
     blocks: Vec<SyntaxBlock>,
     inlines: Vec<SyntaxInline>,
     whitespace_spans: Vec<SyntaxWhitespaceSpan>,
@@ -59,7 +67,7 @@ struct CstBuildState<'a> {
 
 #[must_use]
 pub fn parse_markdown_syntax_default(markdown: &str) -> MarkdownSyntaxDocument {
-    parse_markdown_syntax(markdown, false, DEFAULT_MAX_STYLED_LINE_UTF16_LEN)
+    parse_markdown_syntax(markdown, false, 0)
 }
 
 /// Parses `markdown` into Folio's single authoritative cursor-independent `MarkdownSyntaxDocument`
@@ -75,13 +83,14 @@ pub fn parse_markdown_syntax(
         return MarkdownSyntaxDocument {
             line_index,
             checkpoints: Vec::new(),
+            paragraphs: Vec::new(),
             blocks: Vec::new(),
             inlines: Vec::new(),
             whitespace_spans: Vec::new(),
         };
     }
     if source_code_mode {
-        return parse_source_code_mode_headings(markdown, line_index);
+        return parse_source_code_mode(markdown, line_index);
     }
 
     ensure_cmark_gfm_initialized();
@@ -92,6 +101,9 @@ pub fn parse_markdown_syntax(
         line_index: &line_index,
         extension_leaf_mask: vec![false; total_lines + 2],
         covered_lines: vec![false; total_lines + 2],
+        list_start_lines: vec![None; total_lines + 2],
+        blockquote_prose_lines: vec![None; total_lines + 2],
+        paragraphs: Vec::new(),
         blocks: Vec::new(),
         inlines: Vec::new(),
         whitespace_spans: Vec::new(),
@@ -102,11 +114,7 @@ pub fn parse_markdown_syntax(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         unsafe {
-            let options = CMARK_OPT_DEFAULT
-                | CMARK_OPT_UNSAFE
-                | CMARK_OPT_FOOTNOTES
-                | CMARK_OPT_SOURCEPOS
-                | CMARK_OPT_STRIKETHROUGH_DOUBLE_TILDE;
+            let options = cmark_syntax_options();
             let parser = cmark_parser_new(options);
             if !parser.is_null() {
                 attach_extensions(parser, DEFAULT_GFM_EXTENSIONS);
@@ -128,26 +136,50 @@ pub fn parse_markdown_syntax(
     }
 
     collect_standalone_link_ref_defs(&mut state);
-    let parts = (state.blocks, state.inlines, state.whitespace_spans);
-    finalize_syntax_document(line_index, parts)
+    let parts = (
+        state.paragraphs,
+        state.blocks,
+        state.inlines,
+        state.whitespace_spans,
+    );
+    finalize_syntax_document(markdown, line_index, parts)
 }
 
-fn parse_source_code_mode_headings(
-    markdown: &str,
-    line_index: LineIndex,
-) -> MarkdownSyntaxDocument {
+const fn cmark_syntax_options() -> c_int {
+    CMARK_OPT_DEFAULT
+        | CMARK_OPT_UNSAFE
+        | CMARK_OPT_FOOTNOTES
+        | CMARK_OPT_SOURCEPOS
+        | CMARK_OPT_STRIKETHROUGH_DOUBLE_TILDE
+}
+
+fn parse_source_code_mode(markdown: &str, line_index: LineIndex) -> MarkdownSyntaxDocument {
     let mut blocks = Vec::new();
-    let mut in_fence: Option<(u8, usize)> = None;
+    let mut active_fence: Option<(u32, u8, usize, usize)> = None;
     for info in line_index.lines() {
+        if info.over_max_len {
+            continue;
+        }
         let line = &markdown[info.content_byte_range.clone()];
-        if let Some((f_ch, f_len)) = in_fence {
-            if is_closing_fence_after_containers(line.as_bytes(), 0, &[], f_ch, f_len) {
-                in_fence = None;
+        if let Some((open_ln, f_ch, f_len, f_off)) = active_fence {
+            if is_closing_fence_in_source_mode(line, f_ch, f_len, f_off) {
+                if let Some(blk) = build_fenced_code_block(
+                    markdown,
+                    &line_index,
+                    open_ln,
+                    info.line_number,
+                    (f_ch, f_len, f_off, String::new()),
+                    0,
+                    &[],
+                ) {
+                    blocks.push(blk);
+                }
+                active_fence = None;
             }
             continue;
         }
-        if let Some((f_ch, f_len)) = detect_source_mode_fence(line) {
-            in_fence = Some((f_ch, f_len));
+        if let Some((f_ch, f_len, f_off)) = detect_source_mode_fence(line) {
+            active_fence = Some((info.line_number, f_ch, f_len, f_off));
             continue;
         }
         if let Some(parts) = parse_atx_slice(line, info.content_byte_range.start) {
@@ -155,6 +187,8 @@ fn parse_source_code_mode_headings(
                 start_line: info.line_number,
                 end_line: info.line_number,
                 prefix_max_end_line: info.line_number,
+                in_blockquote: false,
+                in_webview_html_block: false,
                 byte_range: info.byte_range.clone(),
                 content_byte_range: info.content_byte_range.clone(),
                 kind: SyntaxBlockKind::AtxHeading {
@@ -167,17 +201,33 @@ fn parse_source_code_mode_headings(
             });
         }
     }
+    if let Some((open_ln, f_ch, f_len, f_off)) = active_fence {
+        let last_ln = line_index.line_count() as u32;
+        if let Some(blk) = build_fenced_code_block(
+            markdown,
+            &line_index,
+            open_ln,
+            last_ln,
+            (f_ch, f_len, f_off, String::new()),
+            0,
+            &[],
+        ) {
+            blocks.push(blk);
+        }
+    }
+    blocks.sort_by_key(|b| b.start_line);
     compute_block_prefix_max(&mut blocks);
     MarkdownSyntaxDocument {
         line_index,
         checkpoints: Vec::new(),
+        paragraphs: Vec::new(),
         blocks,
         inlines: Vec::new(),
         whitespace_spans: Vec::new(),
     }
 }
 
-fn detect_source_mode_fence(line: &str) -> Option<(u8, usize)> {
+fn detect_source_mode_fence(line: &str) -> Option<(u8, usize, usize)> {
     let leading = line.bytes().take_while(|&b| b == b' ').count();
     if leading > 3 {
         return None;
@@ -191,7 +241,17 @@ fn detect_source_mode_fence(line: &str) -> Option<(u8, usize)> {
     if len < 3 || (first == b'`' && rest[len..].trim().contains('`')) {
         return None;
     }
-    Some((first, len))
+    Some((first, len, leading))
+}
+
+fn is_closing_fence_in_source_mode(line: &str, ch: u8, min_len: usize, stripped_sp: usize) -> bool {
+    let leading = line.bytes().take_while(|&b| b == b' ').count();
+    if leading > 3 + stripped_sp {
+        return false;
+    }
+    let rest = &line[leading..];
+    let count = rest.bytes().take_while(|&b| b == ch).count();
+    count >= min_len && rest[count..].trim().is_empty()
 }
 
 unsafe fn collect_code_and_html_mask(
@@ -233,7 +293,9 @@ unsafe fn collect_code_and_html_mask(
             let starts_svg = line_index.line(sl).is_some_and(|i| {
                 markdown[i.content_byte_range.clone()]
                     .trim_start()
-                    .starts_with("<svg")
+                    .as_bytes()
+                    .get(..4)
+                    .is_some_and(|p| p.eq_ignore_ascii_case(b"<svg"))
             });
             if !starts_svg {
                 for ln in sl..=el {
@@ -282,6 +344,21 @@ unsafe fn visit_block_node(
                     el,
                     &state.extension_leaf_mask,
                 ) {
+                    if let SyntaxBlockKind::Blockquote { lines, .. } = &bq.kind {
+                        for sub in lines {
+                            if let SyntaxSubLine::BlockquoteLine {
+                                line_number,
+                                nest_level,
+                                body_bytes,
+                                inner_atx,
+                                ..
+                            } = sub
+                            {
+                                state.blockquote_prose_lines[*line_number as usize] =
+                                    Some((*nest_level, body_bytes.clone(), inner_atx.is_some()));
+                            }
+                        }
+                    }
                     mark_covered(&mut state.covered_lines, bq.start_line, bq.end_line);
                     state.blocks.push(bq);
                 }
@@ -298,12 +375,14 @@ unsafe fn visit_block_node(
         CMARK_NODE_HEADING => visit_heading_node(node, sl, el, ctx, state),
         CMARK_NODE_THEMATIC_BREAK => {
             if !state.extension_leaf_mask[sl as usize] {
-                if let Some(info) = state.line_index.line(sl) {
+                if let Some(info) = state.line_index.line(sl).filter(|i| !i.over_max_len) {
                     mark_covered(&mut state.covered_lines, sl, sl);
                     state.blocks.push(SyntaxBlock {
                         start_line: sl,
                         end_line: sl,
                         prefix_max_end_line: 0,
+                        in_blockquote: ctx.bq_depth > 0,
+                        in_webview_html_block: false,
                         byte_range: info.byte_range.clone(),
                         content_byte_range: info.content_byte_range.clone(),
                         kind: SyntaxBlockKind::ThematicBreak,
@@ -311,37 +390,158 @@ unsafe fn visit_block_node(
                 }
             }
         }
-        CMARK_NODE_HTML_BLOCK => {
-            if !state.extension_leaf_mask[sl as usize] {
-                if let (Some(s_info), Some(e_info)) =
-                    (state.line_index.line(sl), state.line_index.line(el))
-                {
-                    mark_covered(&mut state.covered_lines, sl, el);
-                    let byte_range = s_info.byte_range.start..e_info.byte_range.end;
-                    let content_range =
-                        s_info.content_byte_range.start..e_info.content_byte_range.end;
-                    let renders_in_webview =
-                        html_block_renders_in_webview(&state.markdown[content_range.clone()]);
-                    state.blocks.push(SyntaxBlock {
-                        start_line: sl,
-                        end_line: el,
-                        prefix_max_end_line: 0,
-                        byte_range,
-                        content_byte_range: content_range,
-                        kind: SyntaxBlockKind::HtmlBlock { renders_in_webview },
-                    });
-                }
-            }
-        }
+        CMARK_NODE_HTML_BLOCK => visit_html_block_node(sl, el, ctx, state),
         CMARK_NODE_PARAGRAPH => visit_paragraph_node(node, sl, el, ctx, state),
         CMARK_NODE_FOOTNOTE_DEFINITION => walk_block_children(node, ctx, state),
         _ => {
             let t_ptr = cmark_node_get_type_string(node);
             if !t_ptr.is_null() && CStr::from_ptr(t_ptr).to_bytes() == b"table" {
-                visit_table_node(node, sl, el, state);
+                visit_table_node(node, sl, el, ctx.bq_depth > 0, state);
             }
         }
     }
+}
+
+unsafe fn visit_html_block_node(
+    sl: u32,
+    el: u32,
+    ctx: &ContainerCtx,
+    state: &mut CstBuildState<'_>,
+) {
+    if state.extension_leaf_mask[sl as usize] {
+        return;
+    }
+    let (Some(s_info), Some(e_info)) = (state.line_index.line(sl), state.line_index.line(el))
+    else {
+        return;
+    };
+    mark_covered(&mut state.covered_lines, sl, el);
+    let byte_range = s_info.byte_range.start..e_info.byte_range.end;
+    let content_range = s_info.content_byte_range.start..e_info.content_byte_range.end;
+    let renders_in_webview = html_block_renders_in_webview(&state.markdown[content_range.clone()]);
+    state.blocks.push(SyntaxBlock {
+        start_line: sl,
+        end_line: el,
+        prefix_max_end_line: 0,
+        in_blockquote: ctx.bq_depth > 0,
+        in_webview_html_block: false,
+        byte_range,
+        content_byte_range: content_range,
+        kind: SyntaxBlockKind::HtmlBlock { renders_in_webview },
+    });
+
+    for ln in sl..=el {
+        let Some(info) = state
+            .line_index
+            .line(ln)
+            .filter(|i| !i.over_max_len && !i.is_blank)
+        else {
+            continue;
+        };
+        scan_html_block_fallback_line(info, renders_in_webview, ctx.bq_depth > 0, state);
+    }
+}
+
+unsafe fn scan_html_block_fallback_line(
+    info: &super::line_index::LineInfo,
+    in_webview_html_block: bool,
+    in_blockquote: bool,
+    state: &mut CstBuildState<'_>,
+) {
+    let line_str = &state.markdown[info.content_byte_range.clone()];
+    let mut synthetic = String::with_capacity(2 + line_str.len());
+    synthetic.push_str("a ");
+    synthetic.push_str(line_str);
+
+    let parser = cmark_parser_new(cmark_syntax_options());
+    if parser.is_null() {
+        return;
+    }
+    attach_extensions(parser, DEFAULT_GFM_EXTENSIONS);
+    cmark_parser_feed(parser, synthetic.as_ptr() as *const c_char, synthetic.len());
+    let sub_doc = cmark_parser_finish(parser);
+    let first_blk = cmark_node_first_child(sub_doc);
+    let mut line_inlines = Vec::new();
+
+    if !first_blk.is_null() && cmark_node_get_type(first_blk) == CMARK_NODE_PARAGRAPH {
+        let syn_index = LineIndex::new(&synthetic, u32::MAX);
+        let mut syn_mapper = BlockTextMapper::for_block(&synthetic, &syn_index, 1, 1, 0, 0, &[]);
+        let mut syn_inlines = Vec::new();
+        collect_children_inlines(
+            first_blk,
+            &mut syn_mapper,
+            &syn_index,
+            None,
+            &mut syn_inlines,
+        );
+        let shift_base = info.content_byte_range.start;
+        for inl in syn_inlines {
+            if inl.full_bytes.start >= 2 {
+                let map_r = |r: Range<usize>| {
+                    (shift_base + r.start - 2)..(shift_base + r.end.saturating_sub(2))
+                };
+                let mut mapped = SyntaxInline::new(
+                    state.line_index,
+                    map_r(inl.full_bytes),
+                    map_r(inl.open_bytes),
+                    map_r(inl.inner_bytes),
+                    map_r(inl.close_bytes),
+                    inl.kind,
+                );
+                mapped.in_webview_html_block = in_webview_html_block;
+                line_inlines.push(mapped);
+            }
+        }
+    }
+    cmark_node_free(sub_doc);
+    cmark_parser_free(parser);
+
+    let entry = BlockLineMapEntry {
+        line_number: info.line_number,
+        content_start_byte: info.content_byte_range.start,
+        content_end_byte: info.content_byte_range.end,
+        partial_tab_spaces: 0,
+        over_max_len: false,
+    };
+    run_inline_postpasses(
+        state.markdown,
+        state.line_index,
+        &[entry],
+        &mut line_inlines,
+    );
+    for inl in &mut line_inlines {
+        inl.in_webview_html_block = in_webview_html_block;
+    }
+    collect_single_range_inactive_whitespace(
+        state.markdown,
+        info.line_number,
+        info.content_byte_range.clone(),
+        &line_inlines,
+        in_webview_html_block,
+        &mut state.whitespace_spans,
+    );
+    state.inlines.extend(line_inlines);
+
+    let lead_ws = info.first_nonspace_byte.max(info.content_byte_range.start);
+    state.blocks.push(SyntaxBlock {
+        start_line: info.line_number,
+        end_line: info.line_number,
+        prefix_max_end_line: 0,
+        in_blockquote,
+        in_webview_html_block,
+        byte_range: info.byte_range.clone(),
+        content_byte_range: info.content_byte_range.clone(),
+        kind: SyntaxBlockKind::Paragraph {
+            start_utf8_col: 1,
+            lines: vec![ParagraphLineRecord {
+                line_number: info.line_number,
+                leading_ws_bytes: info.content_byte_range.start..lead_ws,
+                leading_indent_cols: info.indent_cols.min(u32::from(u16::MAX)) as u16,
+                body_bytes: info.content_byte_range.clone(),
+                list_container: None,
+            }],
+        },
+    });
 }
 
 unsafe fn visit_list_node(
@@ -382,6 +582,11 @@ unsafe fn visit_list_node(
             if let Some(parsed) =
                 build_list_item_block(state.markdown, state.line_index, sl, el, &cfg)
             {
+                if let SyntaxBlockKind::ListItem { body_bytes, .. } = &parsed.block.kind {
+                    if ctx.bq_depth == 0 {
+                        state.list_start_lines[sl as usize] = Some(body_bytes.clone());
+                    }
+                }
                 mark_covered(&mut state.covered_lines, sl, el);
                 child_ctx.list_indents.push(parsed.total_item_indent_cols);
                 state.blocks.push(parsed.block);
@@ -450,6 +655,9 @@ unsafe fn visit_heading_node(
         ..s_info.content_byte_range.end];
 
     if el == sl {
+        if s_info.over_max_len {
+            return;
+        }
         if let Some(parts) = parse_atx_slice(
             after_cont,
             s_info.content_byte_range.start + stripped.content_start_byte,
@@ -476,11 +684,21 @@ unsafe fn visit_heading_node(
                 &mapper.lines,
                 &mut blk_inlines,
             );
+            collect_single_range_inactive_whitespace(
+                state.markdown,
+                sl,
+                parts.title_bytes.clone(),
+                &blk_inlines,
+                false,
+                &mut state.whitespace_spans,
+            );
             state.inlines.extend(blk_inlines);
             state.blocks.push(SyntaxBlock {
                 start_line: sl,
                 end_line: sl,
                 prefix_max_end_line: 0,
+                in_blockquote: ctx.bq_depth > 0,
+                in_webview_html_block: false,
                 byte_range: s_info.byte_range.clone(),
                 content_byte_range: s_info.content_byte_range.clone(),
                 kind: SyntaxBlockKind::AtxHeading {
@@ -512,6 +730,9 @@ unsafe fn visit_setext_heading_node(
     else {
         return;
     };
+    if ts_info.over_max_len || u_info.over_max_len {
+        return;
+    }
     mark_covered(&mut state.covered_lines, actual_sl, el);
     let mut title_lines = Vec::new();
     for ln in actual_sl..el {
@@ -556,6 +777,22 @@ unsafe fn visit_setext_heading_node(
             &mapper.lines,
             &mut blk_inlines,
         );
+        for sub in &title_lines {
+            if let SyntaxSubLine::SetextTitleLine {
+                line_number,
+                content_bytes,
+            } = sub
+            {
+                collect_single_range_inactive_whitespace(
+                    state.markdown,
+                    *line_number,
+                    content_bytes.clone(),
+                    &blk_inlines,
+                    false,
+                    &mut state.whitespace_spans,
+                );
+            }
+        }
         state.inlines.extend(blk_inlines);
     }
 
@@ -563,6 +800,8 @@ unsafe fn visit_setext_heading_node(
         start_line: actual_sl,
         end_line: el,
         prefix_max_end_line: 0,
+        in_blockquote: ctx.bq_depth > 0,
+        in_webview_html_block: false,
         byte_range: ts_info.byte_range.start..u_info.byte_range.end,
         content_byte_range: ts_info.content_byte_range.start..u_info.content_byte_range.end,
         kind: SyntaxBlockKind::SetextHeading {
@@ -575,7 +814,13 @@ unsafe fn visit_setext_heading_node(
     });
 }
 
-unsafe fn visit_table_node(node: *mut CmarkNode, sl: u32, el: u32, state: &mut CstBuildState<'_>) {
+unsafe fn visit_table_node(
+    node: *mut CmarkNode,
+    sl: u32,
+    el: u32,
+    in_blockquote: bool,
+    state: &mut CstBuildState<'_>,
+) {
     if state.extension_leaf_mask[sl as usize] {
         return;
     }
@@ -618,13 +863,15 @@ unsafe fn visit_table_node(node: *mut CmarkNode, sl: u32, el: u32, state: &mut C
             body_idx += 1;
         }
         if !is_sep && !row_node.is_null() {
-            collect_table_row_inlines(
-                row_node,
-                &row_spans,
-                table_sc,
-                r_info.first_nonspace_byte,
-                state,
-            );
+            if !r_info.over_max_len {
+                collect_table_row_inlines(
+                    row_node,
+                    &row_spans,
+                    table_sc,
+                    r_info.first_nonspace_byte,
+                    state,
+                );
+            }
             row_node = cmark_node_next(row_node);
         }
         rows.push(row_spans);
@@ -634,10 +881,13 @@ unsafe fn visit_table_node(node: *mut CmarkNode, sl: u32, el: u32, state: &mut C
         start_line: sl,
         end_line: el,
         prefix_max_end_line: 0,
+        in_blockquote,
+        in_webview_html_block: false,
         byte_range: s_info.byte_range.start..e_info.byte_range.end,
         content_byte_range: s_info.content_byte_range.start..e_info.content_byte_range.end,
         kind: SyntaxBlockKind::Table {
             is_tentative_single_row: false,
+            has_closing_pipe: true,
             alignments,
             rows,
         },
@@ -662,6 +912,7 @@ unsafe fn collect_table_row_inlines(
                 cell_span.content_bytes.clone(),
                 table_sc,
                 row_first_nonspace_byte,
+                false,
             );
             let mut cell_inlines = Vec::new();
             collect_children_inlines(
@@ -676,6 +927,17 @@ unsafe fn collect_table_row_inlines(
                 state.line_index,
                 &mapper.lines,
                 &mut cell_inlines,
+            );
+            for inl in &mut cell_inlines {
+                inl.in_table_cell = true;
+            }
+            collect_single_range_inactive_whitespace(
+                state.markdown,
+                row_spans.line_number,
+                cell_span.content_bytes.clone(),
+                &cell_inlines,
+                false,
+                &mut state.whitespace_spans,
             );
             state.inlines.extend(cell_inlines);
         }
@@ -699,12 +961,15 @@ unsafe fn visit_paragraph_node(
         return;
     };
     let sc = cmark_node_get_start_column(node).max(1) as u32;
-    let line1_start = if actual_sl == sl {
-        first_info.content_byte_range.start + (sc as usize - 1)
+    let (line1_start, start_utf8_col) = if actual_sl == sl {
+        (first_info.content_byte_range.start + (sc as usize - 1), sc)
     } else {
         let lb = &state.markdown.as_bytes()[first_info.content_byte_range.clone()];
         let st = strip_line_containers(lb, ctx.bq_depth, &ctx.list_indents);
-        first_info.content_byte_range.start + st.content_start_byte
+        (
+            first_info.content_byte_range.start + st.content_start_byte,
+            (st.content_start_byte + 1) as u32,
+        )
     };
 
     let mut mapper = BlockTextMapper::for_block(
@@ -731,32 +996,70 @@ unsafe fn visit_paragraph_node(
         if !state.extension_leaf_mask[ln as usize] {
             seg_start.get_or_insert(ln);
         } else if let Some(ss) = seg_start.take() {
-            emit_paragraph_segment(ss, ln - 1, ctx, &mapper, &raw_cmark_inlines, state);
+            let col = if ss == actual_sl {
+                start_utf8_col
+            } else {
+                line_start_col(ss, ctx, state)
+            };
+            emit_paragraph_segment(ss, ln - 1, col, ctx, &mapper, &raw_cmark_inlines, state);
         }
     }
     if let Some(ss) = seg_start {
-        emit_paragraph_segment(ss, el, ctx, &mapper, &raw_cmark_inlines, state);
+        let col = if ss == actual_sl {
+            start_utf8_col
+        } else {
+            line_start_col(ss, ctx, state)
+        };
+        emit_paragraph_segment(ss, el, col, ctx, &mapper, &raw_cmark_inlines, state);
     }
 }
 
+fn line_start_col(ln: u32, ctx: &ContainerCtx, state: &CstBuildState<'_>) -> u32 {
+    let Some(info) = state.line_index.line(ln) else {
+        return 1;
+    };
+    let lb = &state.markdown.as_bytes()[info.content_byte_range.clone()];
+    let st = strip_line_containers(lb, ctx.bq_depth, &ctx.list_indents);
+    (st.content_start_byte + 1) as u32
+}
+
 fn emit_paragraph_segment(
-    seg_sl: u32,
+    mut seg_sl: u32,
     seg_el: u32,
+    mut start_utf8_col: u32,
     ctx: &ContainerCtx,
     mapper: &BlockTextMapper<'_>,
     raw_cmark_inlines: &[SyntaxInline],
     state: &mut CstBuildState<'_>,
 ) {
+    while seg_sl <= seg_el {
+        if let Some(table_end) =
+            try_promote_paragraph_to_table(seg_sl, seg_el, ctx, raw_cmark_inlines, state)
+        {
+            mark_covered(&mut state.covered_lines, seg_sl, table_end);
+            seg_sl = table_end + 1;
+            if seg_sl <= seg_el {
+                start_utf8_col = line_start_col(seg_sl, ctx, state);
+            }
+            continue;
+        }
+        break;
+    }
+    if seg_sl > seg_el {
+        return;
+    }
+
     let (Some(s_info), Some(e_info)) =
         (state.line_index.line(seg_sl), state.line_index.line(seg_el))
     else {
         return;
     };
     mark_covered(&mut state.covered_lines, seg_sl, seg_el);
-
-    if try_promote_paragraph_to_table(seg_sl, seg_el, ctx, raw_cmark_inlines, state) {
-        return;
-    }
+    state.paragraphs.push(MarkdownParagraphSpan {
+        start_line: seg_sl,
+        end_line: seg_el,
+        start_utf8_col,
+    });
 
     let entries: Vec<_> = mapper
         .lines
@@ -770,11 +1073,13 @@ fn emit_paragraph_segment(
         .cloned()
         .collect();
     run_inline_postpasses(state.markdown, state.line_index, &entries, &mut seg_inlines);
+
+    let (prose_slices, para_lines) = build_paragraph_line_slices(seg_sl, seg_el, state);
     collect_paragraph_whitespace(
         state.markdown,
-        state.line_index,
-        &entries,
+        &prose_slices,
         &seg_inlines,
+        false,
         &mut state.whitespace_spans,
     );
     state.inlines.extend(seg_inlines);
@@ -782,10 +1087,74 @@ fn emit_paragraph_segment(
         start_line: seg_sl,
         end_line: seg_el,
         prefix_max_end_line: 0,
+        in_blockquote: ctx.bq_depth > 0,
+        in_webview_html_block: false,
         byte_range: s_info.byte_range.start..e_info.byte_range.end,
         content_byte_range: s_info.content_byte_range.start..e_info.content_byte_range.end,
-        kind: SyntaxBlockKind::Paragraph,
+        kind: SyntaxBlockKind::Paragraph {
+            start_utf8_col,
+            lines: para_lines,
+        },
     });
+}
+
+fn build_paragraph_line_slices(
+    seg_sl: u32,
+    seg_el: u32,
+    state: &CstBuildState<'_>,
+) -> (Vec<ProseLineSlice>, Vec<ParagraphLineRecord>) {
+    let mut prose_slices = Vec::with_capacity((seg_el - seg_sl + 1) as usize);
+    let mut para_lines = Vec::new();
+    for ln in seg_sl..=seg_el {
+        let Some(info) = state.line_index.line(ln) else {
+            continue;
+        };
+        if let Some((nest, bq_body, has_inner_atx)) =
+            state.blockquote_prose_lines[ln as usize].clone()
+        {
+            prose_slices.push(ProseLineSlice {
+                line_number: ln,
+                kind: if has_inner_atx {
+                    ProseLineKind::NonProse
+                } else {
+                    ProseLineKind::Blockquote(nest)
+                },
+                prose_bytes: bq_body,
+                content_bytes: info.content_byte_range.clone(),
+                line_bytes: info.byte_range.clone(),
+                over_max_len: info.over_max_len,
+            });
+        } else if let Some(list_body) = state.list_start_lines[ln as usize].clone() {
+            prose_slices.push(ProseLineSlice {
+                line_number: ln,
+                kind: ProseLineKind::ListItem,
+                prose_bytes: list_body,
+                content_bytes: info.content_byte_range.clone(),
+                line_bytes: info.byte_range.clone(),
+                over_max_len: info.over_max_len,
+            });
+        } else {
+            let lead_end = info.first_nonspace_byte.max(info.content_byte_range.start);
+            prose_slices.push(ProseLineSlice {
+                line_number: ln,
+                kind: ProseLineKind::Paragraph,
+                prose_bytes: info.content_byte_range.clone(),
+                content_bytes: info.content_byte_range.clone(),
+                line_bytes: info.byte_range.clone(),
+                over_max_len: info.over_max_len,
+            });
+            if !info.over_max_len {
+                para_lines.push(ParagraphLineRecord {
+                    line_number: ln,
+                    leading_ws_bytes: info.content_byte_range.start..lead_end,
+                    leading_indent_cols: info.indent_cols.min(u32::from(u16::MAX)) as u16,
+                    body_bytes: info.content_byte_range.clone(),
+                    list_container: None,
+                });
+            }
+        }
+    }
+    (prose_slices, para_lines)
 }
 
 fn try_promote_paragraph_to_table(
@@ -794,23 +1163,19 @@ fn try_promote_paragraph_to_table(
     ctx: &ContainerCtx,
     raw_cmark_inlines: &[SyntaxInline],
     state: &mut CstBuildState<'_>,
-) -> bool {
+) -> Option<u32> {
     if ctx.bq_depth > 0 || !ctx.list_indents.is_empty() {
-        return false;
+        return None;
     }
-    let Some(s_info) = state.line_index.line(seg_sl) else {
-        return false;
-    };
+    let s_info = state.line_index.line(seg_sl).filter(|i| !i.over_max_len)?;
     let first_line = &state.markdown[s_info.content_byte_range.clone()];
     let trimmed_first = first_line.trim();
 
     if seg_sl == seg_el {
-        if !(trimmed_first.starts_with('|')
-            && trimmed_first.ends_with('|')
-            && trimmed_first.len() >= 3)
-        {
-            return false;
+        if !trimmed_first.starts_with('|') {
+            return None;
         }
+        let has_closing_pipe = trimmed_first.ends_with('|') && trimmed_first.len() >= 3;
         let row = parse_table_row_spans(
             first_line,
             s_info.byte_range.start,
@@ -824,27 +1189,31 @@ fn try_promote_paragraph_to_table(
             start_line: seg_sl,
             end_line: seg_el,
             prefix_max_end_line: 0,
+            in_blockquote: false,
+            in_webview_html_block: false,
             byte_range: s_info.byte_range.clone(),
             content_byte_range: s_info.content_byte_range.clone(),
             kind: SyntaxBlockKind::Table {
                 is_tentative_single_row: true,
+                has_closing_pipe,
                 alignments,
                 rows: vec![row],
             },
         });
-        return true;
+        return Some(seg_el);
     }
 
-    let Some(d_info) = state.line_index.line(seg_sl + 1) else {
-        return false;
-    };
+    let d_info = state
+        .line_index
+        .line(seg_sl + 1)
+        .filter(|i| !i.over_max_len)?;
     let second_line = &state.markdown[d_info.content_byte_range.clone()];
     if !is_gfm_table_candidate_line(first_line)
         || is_gfm_table_delimiter_row(first_line)
         || !is_gfm_table_delimiter_row(second_line)
         || split_gfm_table_cells(first_line).len() != split_gfm_table_cells(second_line).len()
     {
-        return false;
+        return None;
     }
 
     let alignments = parse_delimiter_alignments(second_line);
@@ -852,7 +1221,7 @@ fn try_promote_paragraph_to_table(
     let mut body_idx = 0u32;
     let mut table_end_ln = seg_sl + 1;
     for ln in seg_sl..=seg_el {
-        let Some(r_info) = state.line_index.line(ln) else {
+        let Some(r_info) = state.line_index.line(ln).filter(|i| !i.over_max_len) else {
             break;
         };
         let r_str = &state.markdown[r_info.content_byte_range.clone()];
@@ -878,22 +1247,23 @@ fn try_promote_paragraph_to_table(
         rows.push(row);
     }
 
-    let Some(e_info) = state.line_index.line(table_end_ln) else {
-        return false;
-    };
+    let e_info = state.line_index.line(table_end_ln)?;
     state.blocks.push(SyntaxBlock {
         start_line: seg_sl,
         end_line: table_end_ln,
         prefix_max_end_line: 0,
+        in_blockquote: false,
+        in_webview_html_block: false,
         byte_range: s_info.byte_range.start..e_info.byte_range.end,
         content_byte_range: s_info.content_byte_range.start..e_info.content_byte_range.end,
         kind: SyntaxBlockKind::Table {
             is_tentative_single_row: false,
+            has_closing_pipe: true,
             alignments,
             rows,
         },
     });
-    true
+    Some(table_end_ln)
 }
 
 fn emit_promoted_row_inlines(
@@ -913,13 +1283,25 @@ fn emit_promoted_row_inlines(
             })
             .cloned()
             .collect();
-        let entry = super::cst_inlines::BlockLineMapEntry {
+        let entry = BlockLineMapEntry {
             line_number: row.line_number,
             content_start_byte: cell.content_bytes.start,
             content_end_byte: cell.content_bytes.end,
             partial_tab_spaces: 0,
+            over_max_len: false,
         };
         run_inline_postpasses(state.markdown, state.line_index, &[entry], &mut cell_inls);
+        for inl in &mut cell_inls {
+            inl.in_table_cell = true;
+        }
+        collect_single_range_inactive_whitespace(
+            state.markdown,
+            row.line_number,
+            cell.content_bytes.clone(),
+            &cell_inls,
+            false,
+            &mut state.whitespace_spans,
+        );
         state.inlines.extend(cell_inls);
     }
 }
@@ -960,7 +1342,7 @@ fn collect_standalone_link_ref_defs(state: &mut CstBuildState<'_>) {
             ln += 1;
             continue;
         };
-        if info.is_blank {
+        if info.is_blank || info.over_max_len {
             ln += 1;
             continue;
         }
@@ -991,13 +1373,17 @@ fn mark_covered(covered: &mut [bool], start_ln: u32, end_ln: u32) {
     }
 }
 
+type RawSyntaxParts = (
+    Vec<MarkdownParagraphSpan>,
+    Vec<SyntaxBlock>,
+    Vec<SyntaxInline>,
+    Vec<SyntaxWhitespaceSpan>,
+);
+
 fn finalize_syntax_document(
+    markdown: &str,
     line_index: LineIndex,
-    (mut blocks, mut inlines, mut whitespace_spans): (
-        Vec<SyntaxBlock>,
-        Vec<SyntaxInline>,
-        Vec<SyntaxWhitespaceSpan>,
-    ),
+    (mut paragraphs, mut blocks, mut inlines, mut whitespace_spans): RawSyntaxParts,
 ) -> MarkdownSyntaxDocument {
     blocks.sort_by(|a, b| {
         a.start_line
@@ -1005,8 +1391,25 @@ fn finalize_syntax_document(
             .then_with(|| a.byte_range.start.cmp(&b.byte_range.start))
             .then_with(|| block_kind_sort_rank(&a.kind).cmp(&block_kind_sort_rank(&b.kind)))
     });
+    assign_list_continuation_specs(markdown, &line_index, &mut blocks);
     compute_block_prefix_max(&mut blocks);
 
+    paragraphs.sort_by_key(|p| p.start_line);
+
+    whitespace_spans.sort_by_key(|ws| (ws.line_number, ws.byte_range.start));
+    let mut soft_break_lines = vec![false; line_index.line_count() + 2];
+    for ws in &whitespace_spans {
+        if ws.kind == SyntaxWhitespaceKind::SoftLineBreak && !ws.in_webview_html_block {
+            if let Some(slot) = soft_break_lines.get_mut(ws.line_number as usize) {
+                *slot = true;
+            }
+        }
+    }
+
+    for inl in &mut inlines {
+        inl.is_multiline_soft_joined = (inl.start_line..inl.end_line)
+            .all(|ln| soft_break_lines.get(ln as usize).copied().unwrap_or(false));
+    }
     inlines.sort_by(|a, b| {
         a.start_line
             .cmp(&b.start_line)
@@ -1015,15 +1418,104 @@ fn finalize_syntax_document(
     });
     compute_inline_prefix_max(&mut inlines);
 
-    whitespace_spans.sort_by_key(|ws| (ws.line_number, ws.byte_range.start));
-
     let checkpoints = compute_checkpoints(&line_index, &blocks);
     MarkdownSyntaxDocument {
         line_index,
         checkpoints,
+        paragraphs,
         blocks,
         inlines,
         whitespace_spans,
+    }
+}
+
+/// Propagates `previousListTextIndent` line-to-line (matching `MarkdownStylePass` exactly) onto
+/// top-level `ParagraphLineRecord`s with `leading_indent_cols >= 2` and `FencedCode` openings.
+fn assign_list_continuation_specs(
+    markdown: &str,
+    line_index: &LineIndex,
+    blocks: &mut [SyntaxBlock],
+) {
+    let total = line_index.line_count();
+    let mut list_on_line: Vec<Option<ListIndentSpec>> = vec![None; total + 2];
+    let mut clears_list: Vec<bool> = vec![false; total + 2];
+
+    for info in line_index.lines() {
+        if info.is_blank || info.over_max_len {
+            clears_list[info.line_number as usize] = true;
+        }
+        let line_str = &markdown[info.content_byte_range.clone()];
+        if parse_blockquote_prefix(line_str).is_some() {
+            clears_list[info.line_number as usize] = true;
+        }
+    }
+
+    for blk in blocks.iter() {
+        if blk.in_blockquote || blk.in_webview_html_block {
+            continue;
+        }
+        match &blk.kind {
+            SyntaxBlockKind::ListItem {
+                is_ordered,
+                is_task,
+                nest_level,
+                indent_cols,
+                ..
+            } => {
+                list_on_line[blk.start_line as usize] = Some(ListIndentSpec {
+                    indent_cols: *indent_cols,
+                    nest_level: *nest_level,
+                    is_ordered: *is_ordered,
+                    is_task: *is_task,
+                });
+            }
+            SyntaxBlockKind::Paragraph { .. } | SyntaxBlockKind::FencedCode { .. } => {}
+            _ => {
+                for ln in blk.start_line..=blk.end_line {
+                    if let Some(slot) = clears_list.get_mut(ln as usize) {
+                        *slot = true;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut active_by_line: Vec<Option<ListIndentSpec>> = vec![None; total + 2];
+    let mut cur_list: Option<ListIndentSpec> = None;
+    for ln in 1..=(total as u32) {
+        let idx = ln as usize;
+        if let Some(new_spec) = list_on_line[idx] {
+            active_by_line[idx] = Some(new_spec);
+            cur_list = Some(new_spec);
+        } else if clears_list[idx] {
+            cur_list = None;
+        } else if let Some(info) = line_index.line(ln) {
+            if info.indent_cols >= 2 {
+                active_by_line[idx] = cur_list;
+            } else {
+                active_by_line[idx] = cur_list;
+                cur_list = None;
+            }
+        }
+    }
+
+    for blk in blocks.iter_mut() {
+        if blk.in_blockquote || blk.in_webview_html_block {
+            continue;
+        }
+        match &mut blk.kind {
+            SyntaxBlockKind::Paragraph { lines, .. } => {
+                for pl in lines.iter_mut() {
+                    if pl.leading_indent_cols >= 2 {
+                        pl.list_container = active_by_line[pl.line_number as usize];
+                    }
+                }
+            }
+            SyntaxBlockKind::FencedCode { enclosing_list, .. } => {
+                *enclosing_list = active_by_line[blk.start_line as usize];
+            }
+            _ => {}
+        }
     }
 }
 
@@ -1038,6 +1530,9 @@ const fn block_kind_sort_rank(kind: &SyntaxBlockKind) -> u8 {
 fn compute_checkpoints(line_index: &LineIndex, blocks: &[SyntaxBlock]) -> Vec<MarkdownCheckpoint> {
     let mut multi_leaf_mask = vec![false; line_index.line_count() + 2];
     for block in blocks {
+        if block.in_webview_html_block {
+            continue;
+        }
         let is_multi_leaf = matches!(
             block.kind,
             SyntaxBlockKind::FencedCode { .. }
@@ -1058,7 +1553,7 @@ fn compute_checkpoints(line_index: &LineIndex, blocks: &[SyntaxBlock]) -> Vec<Ma
 
     let mut checkpoints = Vec::new();
     for info in line_index.lines() {
-        if info.is_blank && !multi_leaf_mask[info.line_number as usize] {
+        if info.is_blank && !info.over_max_len && !multi_leaf_mask[info.line_number as usize] {
             checkpoints.push(MarkdownCheckpoint {
                 line_number: info.line_number,
                 byte_offset: info.byte_range.start,
