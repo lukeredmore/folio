@@ -1,10 +1,15 @@
 load("@buildifier_prebuilt//:rules.bzl", "buildifier", "buildifier_test")
+load("@rules_python//python:defs.bzl", "py_binary", "py_test")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@sourcekit_bazel_bsp//rules:setup_sourcekit_bsp.bzl", "setup_sourcekit_bsp")
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["update_markdown_spec.py"])
+exports_files([
+    "cleanup_worktree_builds.py",
+    "install_git_hooks.py",
+    "update_markdown_spec.py",
+])
 
 # Directories that hold generated or third-party Starlark files.
 BUILDIFIER_EXCLUDE_PATTERNS = [
@@ -61,4 +66,36 @@ setup_sourcekit_bsp(
         "//macos/FolioApp:FolioApp",
         "//:FolioTestsIndex",
     ],
+)
+
+# bazel run //tools:cleanup_worktree_builds -- [--dry-run]
+py_binary(
+    name = "cleanup_worktree_builds",
+    srcs = ["cleanup_worktree_builds.py"],
+    legacy_create_init = False,
+)
+
+# bazel run //tools:install_git_hooks -- [--cleanup-now | --uninstall]
+py_binary(
+    name = "install_git_hooks",
+    srcs = ["install_git_hooks.py"],
+    data = [
+        "cleanup_worktree_builds.py",
+        "//:.githooks/post-merge",
+        "//:.githooks/reference-transaction",
+    ],
+    legacy_create_init = False,
+)
+
+py_test(
+    name = "worktree_cleanup_test",
+    size = "small",
+    srcs = ["worktree_cleanup_test.py"],
+    data = [
+        "cleanup_worktree_builds.py",
+        "install_git_hooks.py",
+        "//:.githooks/post-merge",
+        "//:.githooks/reference-transaction",
+    ],
+    legacy_create_init = False,
 )

@@ -1,0 +1,80 @@
+#!/bin/sh
+# Folio Git hook: cleans up orphaned worktree build files when a branch is
+# deleted/pruned or when `main` advances (e.g., via merge, pull, or fetch).
+
+# FOLIO_MANAGED_GIT_HOOK
+
+HOOK_LOCAL="$0.local"
+if [ -x "$HOOK_LOCAL" ]; then
+    STDIN_BUF="$(cat)"
+    printf '%s\n' "$STDIN_BUF" | "$HOOK_LOCAL" "$@" || exit $?
+    if [ "${1:-}" != "committed" ]; then
+        exit 0
+    fi
+else
+    if [ "${1:-}" != "committed" ]; then
+        exit 0
+    fi
+    STDIN_BUF="$(cat)"
+fi
+
+SHOULD_CLEAN=0
+while IFS=' ' read -r _old_oid new_oid ref_name _rest; do
+    [ -n "${ref_name:-}" ] || continue
+    case "$new_oid" in
+        0000000000000000000000000000000000000000|0000000000000000000000000000000000000000000000000000000000000000)
+            case "$ref_name" in
+                refs/heads/*|refs/remotes/*)
+                    SHOULD_CLEAN=1
+                    break
+                    ;;
+            esac
+            ;;
+        ref:*)
+            ;;
+        *)
+            case "$ref_name" in
+                refs/heads/main|refs/heads/master|refs/remotes/origin/main|refs/remotes/origin/master)
+                    SHOULD_CLEAN=1
+                    break
+                    ;;
+            esac
+            ;;
+    esac
+done <<EOF
+$STDIN_BUF
+EOF
+
+[ "$SHOULD_CLEAN" -eq 1 ] || exit 0
+
+HOOK_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+CLEANUP_SCRIPT=""
+
+WT_TOP="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+if [ -n "$WT_TOP" ] && [ -f "$WT_TOP/tools/cleanup_worktree_builds.py" ]; then
+    CLEANUP_SCRIPT="$WT_TOP/tools/cleanup_worktree_builds.py"
+fi
+
+if [ -z "$CLEANUP_SCRIPT" ]; then
+    COMMON_DIR="$(git rev-parse --git-common-dir 2>/dev/null || true)"
+    if [ -n "$COMMON_DIR" ]; then
+        MAIN_ROOT="$(CDPATH= cd -- "$COMMON_DIR/.." 2>/dev/null && pwd || true)"
+        if [ -n "$MAIN_ROOT" ] && [ -f "$MAIN_ROOT/tools/cleanup_worktree_builds.py" ]; then
+            CLEANUP_SCRIPT="$MAIN_ROOT/tools/cleanup_worktree_builds.py"
+        fi
+    fi
+fi
+
+if [ -z "$CLEANUP_SCRIPT" ] && [ -f "$HOOK_DIR/../tools/cleanup_worktree_builds.py" ]; then
+    CLEANUP_SCRIPT="$HOOK_DIR/../tools/cleanup_worktree_builds.py"
+fi
+
+if [ -z "$CLEANUP_SCRIPT" ] && [ -f "$HOOK_DIR/folio_cleanup_worktree_builds.py" ]; then
+    CLEANUP_SCRIPT="$HOOK_DIR/folio_cleanup_worktree_builds.py"
+fi
+
+if [ -n "$CLEANUP_SCRIPT" ]; then
+    /usr/bin/env python3 "$CLEANUP_SCRIPT" --from-hook || true
+fi
+
+exit 0
