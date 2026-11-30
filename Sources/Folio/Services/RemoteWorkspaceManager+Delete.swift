@@ -8,8 +8,12 @@ extension RemoteWorkspaceManager {
         if relativePath.isEmpty, resolved.mount.targetKind == .file {
             relativePath = (resolved.mount.remotePath as NSString).lastPathComponent
         }
-        let stdURL = url.standardizedFileURL
-        pendingWriteQueue.removeAll(where: { $0.localFileURL == stdURL })
+        let stdURL =
+            relativePath.isEmpty
+            ? url.standardizedFileURL
+            : localFileURL(for: relativePath, in: resolved.mount)
+        removePendingWrites(forLocalURL: stdURL)
+        latestWriteRevisions.removeValue(forKey: stdURL)
         try await transport.deleteFile(relativePath: relativePath, for: resolved.mount)
         try? FileManager.default.removeItem(at: stdURL)
         fileSyncStatuses.removeValue(forKey: stdURL)

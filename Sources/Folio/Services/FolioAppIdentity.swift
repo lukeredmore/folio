@@ -46,6 +46,11 @@ public struct FolioAppIdentity: Equatable, Sendable {
         applicationSupportDirectory(in: applicationSupport).appendingPathComponent("undo_timelines.json")
     }
 
+    public func remoteWorkspacesDirectory(in applicationSupport: URL) -> URL {
+        applicationSupportDirectory(in: applicationSupport).appendingPathComponent("RemoteWorkspaces", isDirectory: true)
+    }
+
+    /// Legacy `~/Library/Caches` mirror root used before remote workspaces moved to Application Support.
     public func remoteMirrorRootURL(in caches: URL) -> URL {
         caches.appendingPathComponent(scopedName("FolioRemoteMirrors"), isDirectory: true)
     }

@@ -453,6 +453,390 @@ final class RemoteWorkspaceTests: XCTestCase {
         XCTAssertEqual(manager.syncStatus(forLocalURL: localNotesURL), .synced)
         XCTAssertEqual(transport.remoteFile(for: spec.id, relativePath: "notes.md"), "# Revision 2 (newer)\n")
     }
+
+    @MainActor
+    func testPendingWriteQueueSurvivesManagerRestartAndPreservesRevisionOrdering() async throws {
+        let tempRoot = try makeTemporaryDirectory("FolioPendingJournalRestart")
+        let mirrorDir = tempRoot.appendingPathComponent("RemoteWorkspaces", isDirectory: true)
+        let defaults = isolatedDefaults()
+        let transport = OrderedPushMockRemoteTransport()
+
+        let spec = RemoteMountSpec(
+            host: "devbox.internal",
+            user: "luke",
+            remotePath: "/home/luke/notes",
+            targetKind: .folder
+        )
+        transport.setRemoteFiles(
+            for: spec.id,
+            files: [
+                "alpha.md": "# Alpha initial\n",
+                "beta.md": "# Beta initial\n",
+                "gamma.md": "# Gamma initial\n"
+            ]
+        )
+
+        var manager1: RemoteWorkspaceManager? = RemoteWorkspaceManager(
+            transport: transport,
+            mirrorRootURL: mirrorDir,
+            userDefaults: defaults
+        )
+        manager1?.retryBackoffBaseSeconds = 60.0
+        let connected = await manager1?.addMount(spec)
+        XCTAssertEqual(connected, true)
+
+        let alphaURL = try XCTUnwrap(manager1?.localFileURL(for: "alpha.md", in: spec))
+        let betaURL = try XCTUnwrap(manager1?.localFileURL(for: "beta.md", in: spec))
+        let gammaURL = try XCTUnwrap(manager1?.localFileURL(for: "gamma.md", in: spec))
+        let journalURL = try XCTUnwrap(manager1?.pendingWritesJournalURL)
+        XCTAssertTrue(journalURL.standardizedFileURL.path.hasPrefix(mirrorDir.standardizedFileURL.path))
+
+        // Go offline and queue three edits: alpha (rev 1), beta (rev 2), then newer alpha (rev 3).
+        transport.simulatedError = RemoteWorkspaceError.transportTimeout(host: spec.host)
+        await manager1?.saveRemoteFile(at: alphaURL, content: "# Alpha offline v1\n")
+        await manager1?.saveRemoteFile(at: betaURL, content: "# Beta offline v1\n")
+        await manager1?.saveRemoteFile(at: alphaURL, content: "# Alpha offline v2\n")
+
+        XCTAssertEqual(manager1?.pendingWriteQueue.map(\.relativePath), ["beta.md", "alpha.md"])
+        XCTAssertEqual(manager1?.pendingWriteQueue.map(\.revision), [2, 3])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: journalURL.path))
+
+        // Remove one local mirror file before restart to verify persisted UTF-8 content restores it.
+        try FileManager.default.removeItem(at: betaURL)
+
+        // Destroy the first manager (exercising concurrency-safe deinit cancellation) and recreate from disk.
+        manager1?.stopBackgroundSyncLoop()
+        manager1 = nil
+
+        var manager2: RemoteWorkspaceManager? = RemoteWorkspaceManager(
+            transport: transport,
+            mirrorRootURL: mirrorDir,
+            userDefaults: defaults
+        )
+        manager2?.retryBackoffBaseSeconds = 60.0
+
+        XCTAssertEqual(manager2?.pendingWriteQueue.map(\.relativePath), ["beta.md", "alpha.md"])
+        XCTAssertEqual(manager2?.pendingWriteQueue.map(\.revision), [2, 3])
+        XCTAssertEqual(manager2?.pendingWriteQueue.map(\.content), ["# Beta offline v1\n", "# Alpha offline v2\n"])
+        XCTAssertEqual(try String(contentsOf: betaURL, encoding: .utf8), "# Beta offline v1\n")
+        XCTAssertEqual(manager2?.syncStatus(forLocalURL: alphaURL), .pendingUpload)
+        XCTAssertEqual(manager2?.syncStatus(forLocalURL: betaURL), .pendingUpload)
+
+        // Queue one more offline edit after restart: its revision must resume strictly above 3.
+        await manager2?.saveRemoteFile(at: gammaURL, content: "# Gamma offline post-restart\n")
+        XCTAssertEqual(manager2?.pendingWriteQueue.map(\.relativePath), ["beta.md", "alpha.md", "gamma.md"])
+        XCTAssertEqual(manager2?.pendingWriteQueue.map(\.revision), [2, 3, 4])
+
+        // Reconnect and verify queued writes flush in exact monotonic revision order.
+        transport.clearRecordedPushes()
+        transport.simulatedError = nil
+        let synced = await manager2?.syncMount(id: spec.id, isManualRetry: true)
+        XCTAssertEqual(synced, true)
+        XCTAssertEqual(manager2?.pendingWriteQueue.isEmpty, true)
+        XCTAssertEqual(manager2?.syncStatus(forLocalURL: alphaURL), .synced)
+        XCTAssertEqual(manager2?.syncStatus(forLocalURL: betaURL), .synced)
+        XCTAssertEqual(manager2?.syncStatus(forLocalURL: gammaURL), .synced)
+
+        XCTAssertEqual(
+            transport.recordedPushes.map(\.relativePath),
+            ["beta.md", "alpha.md", "gamma.md"]
+        )
+        XCTAssertEqual(
+            transport.recordedPushes.map(\.content),
+            ["# Beta offline v1\n", "# Alpha offline v2\n", "# Gamma offline post-restart\n"]
+        )
+
+        // Destroy and recreate a third time after draining: queue stays empty and next revision stays monotonic (> 4).
+        manager2?.stopBackgroundSyncLoop()
+        manager2 = nil
+
+        let manager3 = RemoteWorkspaceManager(
+            transport: transport,
+            mirrorRootURL: mirrorDir,
+            userDefaults: defaults
+        )
+        manager3.retryBackoffBaseSeconds = 60.0
+        defer { manager3.stopBackgroundSyncLoop() }
+
+        XCTAssertTrue(manager3.pendingWriteQueue.isEmpty)
+        transport.simulatedError = RemoteWorkspaceError.transportTimeout(host: spec.host)
+        await manager3.saveRemoteFile(at: alphaURL, content: "# Alpha offline session 3\n")
+        XCTAssertEqual(manager3.pendingWriteQueue.first?.revision, 5)
+    }
+
+    @MainActor
+    func testRemovePendingWritesDeleteFileAndUnmountUpdatePersistedJournalOnDisk() async throws {
+        let tempRoot = try makeTemporaryDirectory("FolioJournalCleanup")
+        let mirrorDir = tempRoot.appendingPathComponent("RemoteWorkspaces", isDirectory: true)
+        let defaults = isolatedDefaults()
+        let transport = OrderedPushMockRemoteTransport()
+
+        let mountA = RemoteMountSpec(
+            host: "host-a.internal",
+            user: "dev",
+            remotePath: "/srv/a",
+            targetKind: .folder
+        )
+        let mountB = RemoteMountSpec(
+            host: "host-b.internal",
+            user: "dev",
+            remotePath: "/srv/b",
+            targetKind: .folder
+        )
+        transport.setRemoteFiles(
+            for: mountA.id,
+            files: [
+                "one.md": "# One\n",
+                "two.md": "# Two\n",
+                "three.md": "# Three\n"
+            ]
+        )
+        transport.setRemoteFiles(
+            for: mountB.id,
+            files: ["other.md": "# Other\n"]
+        )
+
+        let manager = RemoteWorkspaceManager(
+            transport: transport,
+            mirrorRootURL: mirrorDir,
+            userDefaults: defaults
+        )
+        manager.retryBackoffBaseSeconds = 60.0
+        defer { manager.stopBackgroundSyncLoop() }
+
+        let connectedA = await manager.addMount(mountA)
+        let connectedB = await manager.addMount(mountB)
+        XCTAssertTrue(connectedA)
+        XCTAssertTrue(connectedB)
+
+        let oneURL = manager.localFileURL(for: "one.md", in: mountA)
+        let twoURL = manager.localFileURL(for: "two.md", in: mountA)
+        let threeURL = manager.localFileURL(for: "three.md", in: mountA)
+        let otherURL = manager.localFileURL(for: "other.md", in: mountB)
+
+        // Fail pushes so all 4 edits enter pendingWriteQueue and persist to disk.
+        transport.failPushesOnly = true
+        await manager.saveRemoteFile(at: oneURL, content: "# One dirty\n")
+        await manager.saveRemoteFile(at: twoURL, content: "# Two dirty\n")
+        await manager.saveRemoteFile(at: threeURL, content: "# Three dirty\n")
+        await manager.saveRemoteFile(at: otherURL, content: "# Other dirty\n")
+        XCTAssertEqual(manager.pendingWriteQueue.map(\.relativePath), ["one.md", "two.md", "three.md", "other.md"])
+
+        // 1. removePendingWrites(forLocalURL:) updates the persisted journal immediately.
+        manager.removePendingWrites(forLocalURL: oneURL)
+        XCTAssertEqual(manager.pendingWriteQueue.map(\.relativePath), ["two.md", "three.md", "other.md"])
+        let reloadedAfterRemove = RemoteWorkspaceManager(
+            transport: transport,
+            mirrorRootURL: mirrorDir,
+            userDefaults: defaults
+        )
+        XCTAssertEqual(reloadedAfterRemove.pendingWriteQueue.map(\.relativePath), ["two.md", "three.md", "other.md"])
+
+        // 2. deleteRemoteFile(at:) removes queued writes and updates the persisted journal on disk.
+        try await manager.deleteRemoteFile(at: twoURL)
+        XCTAssertEqual(manager.pendingWriteQueue.map(\.relativePath), ["three.md", "other.md"])
+        let reloadedAfterDelete = RemoteWorkspaceManager(
+            transport: transport,
+            mirrorRootURL: mirrorDir,
+            userDefaults: defaults
+        )
+        XCTAssertEqual(reloadedAfterDelete.pendingWriteQueue.map(\.relativePath), ["three.md", "other.md"])
+
+        // 3. removeMount(id:) (unmount) purges that mount's pending writes from the persisted journal on disk.
+        manager.removeMount(id: mountA.id)
+        XCTAssertEqual(manager.pendingWriteQueue.map(\.relativePath), ["other.md"])
+        let reloadedAfterUnmount = RemoteWorkspaceManager(
+            transport: transport,
+            mirrorRootURL: mirrorDir,
+            userDefaults: defaults
+        )
+        XCTAssertEqual(reloadedAfterUnmount.pendingWriteQueue.map(\.relativePath), ["other.md"])
+        XCTAssertEqual(reloadedAfterUnmount.pendingWriteQueue.first?.mountID, mountB.id)
+    }
+
+    @MainActor
+    func testDefaultMirrorDirectoryUsesApplicationSupportScopedByAppIdentityAndMigratesLegacyCaches() async throws {
+        let fakeAppSupport = URL(fileURLWithPath: "/Users/me/Library/Application Support", isDirectory: true)
+        let releaseIdentity = FolioAppIdentity(bundleIdentifier: FolioAppIdentity.releaseBundleIdentifier)
+        let devIdentity = FolioAppIdentity(bundleIdentifier: FolioAppIdentity.devBundleIdentifier)
+        let forkIdentity = FolioAppIdentity(bundleIdentifier: "com.example.folio-fork")
+
+        XCTAssertEqual(
+            RemoteWorkspaceManager.defaultMirrorRootURL(in: fakeAppSupport, identity: releaseIdentity).path,
+            "/Users/me/Library/Application Support/Folio/RemoteWorkspaces"
+        )
+        XCTAssertEqual(
+            RemoteWorkspaceManager.defaultMirrorRootURL(in: fakeAppSupport, identity: devIdentity).path,
+            "/Users/me/Library/Application Support/Folio-app.folio.macos.dev/RemoteWorkspaces"
+        )
+        XCTAssertEqual(
+            RemoteWorkspaceManager.defaultMirrorRootURL(in: fakeAppSupport, identity: forkIdentity).path,
+            "/Users/me/Library/Application Support/Folio-com.example.folio-fork/RemoteWorkspaces"
+        )
+
+        // Isolated UserDefaults without an explicit mirrorRootURL must never touch real ~/Library/Application Support.
+        let isolatedSuite = isolatedDefaults()
+        let isolatedManager = RemoteWorkspaceManager(userDefaults: isolatedSuite)
+        let realAppSupportPath =
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.standardizedFileURL.path
+            ?? "/Library/Application Support"
+        XCTAssertFalse(
+            isolatedManager.mirrorRootURL.standardizedFileURL.path.hasPrefix(realAppSupportPath),
+            "Isolated UserDefaults in tests must never write mirrors or journals to real Application Support"
+        )
+        try? FileManager.default.removeItem(at: isolatedManager.mirrorRootURL)
+
+        // Verify legacy ~/Library/Caches mirror folders migrate cleanly to Application Support on init
+        // and legacy URLs continue to resolve to the mount.
+        let tempRoot = try makeTemporaryDirectory("FolioLegacyCacheMigration")
+        let legacyCachesRoot = tempRoot.appendingPathComponent("Caches/FolioRemoteMirrors", isDirectory: true)
+        let newAppSupportRoot = tempRoot.appendingPathComponent("ApplicationSupport/Folio/RemoteWorkspaces", isDirectory: true)
+
+        let mount = RemoteMountSpec(
+            host: "research.internal",
+            user: "scientist",
+            remotePath: "/data/papers",
+            targetKind: .folder
+        )
+        let legacyMountDir = legacyCachesRoot.appendingPathComponent(mount.id.uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: legacyMountDir, withIntermediateDirectories: true)
+        let legacyFileURL = legacyMountDir.appendingPathComponent("draft.md")
+        try "# Migrated from Caches\n".write(to: legacyFileURL, atomically: true, encoding: .utf8)
+
+        let migrationDefaults = isolatedDefaults()
+        let encodedMounts = try JSONEncoder().encode([mount])
+        migrationDefaults.set(encodedMounts, forKey: "Folio.RemoteMounts.v1")
+
+        let migratedManager = RemoteWorkspaceManager(
+            transport: MockRemoteTransport(),
+            mirrorRootURL: newAppSupportRoot,
+            userDefaults: migrationDefaults,
+            legacyMirrorRootURL: legacyCachesRoot
+        )
+        defer { migratedManager.stopBackgroundSyncLoop() }
+
+        let migratedFileURL = migratedManager.localFileURL(for: "draft.md", in: mount)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: migratedFileURL.path))
+        XCTAssertEqual(try String(contentsOf: migratedFileURL, encoding: .utf8), "# Migrated from Caches\n")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyMountDir.path))
+
+        // Legacy URLs from older saved sessions still resolve cleanly to the migrated mount.
+        let resolvedFromLegacy = migratedManager.resolveMount(for: legacyFileURL)
+        XCTAssertEqual(resolvedFromLegacy?.mount, mount)
+        XCTAssertEqual(resolvedFromLegacy?.relativePath, "draft.md")
+    }
+}
+
+private final class OrderedPushMockRemoteTransport: RemoteFileTransport, @unchecked Sendable {
+    struct RecordedPush: Equatable {
+        let relativePath: String
+        let content: String
+    }
+
+    private let lock = NSLock()
+    private var storage: [UUID: [String: String]] = [:]
+    private var timestamps: [UUID: [String: TimeInterval]] = [:]
+    private var nextTimestamp: TimeInterval = 1_850_000_000
+    private var pushes: [RecordedPush] = []
+    var simulatedError: Error?
+    var failPushesOnly = false
+
+    var recordedPushes: [RecordedPush] {
+        lock.withLock { pushes }
+    }
+
+    func clearRecordedPushes() {
+        lock.withLock { pushes.removeAll() }
+    }
+
+    func setRemoteFiles(for mountID: UUID, files: [String: String]) {
+        lock.withLock {
+            storage[mountID] = files
+            var mountStamps: [String: TimeInterval] = [:]
+            for key in files.keys {
+                nextTimestamp += 1
+                mountStamps[key] = nextTimestamp
+            }
+            timestamps[mountID] = mountStamps
+        }
+    }
+
+    func listDirectories(
+        _ relativePaths: [String],
+        fileExtensions: Set<String>,
+        for mount: RemoteMountSpec
+    ) async throws -> [RemoteDirectoryListing] {
+        let (err, files, stamps) = lock.withLock {
+            (simulatedError, storage[mount.id] ?? [:], timestamps[mount.id] ?? [:])
+        }
+        if let err { throw err }
+        return mockDirectoryListings(
+            relativePaths,
+            fileExtensions: fileExtensions,
+            files: files,
+            modificationTimestamps: stamps
+        )
+    }
+
+    func probeDirectories(
+        _ relativePaths: [String],
+        fileExtensions: Set<String>,
+        excludedPaths: Set<String>,
+        for mount: RemoteMountSpec
+    ) async throws -> [String: Bool] {
+        let (err, files) = lock.withLock { (simulatedError, storage[mount.id] ?? [:]) }
+        if let err { throw err }
+        return mockDirectoryProbes(
+            relativePaths,
+            fileExtensions: fileExtensions,
+            excludedPaths: excludedPaths,
+            files: files
+        )
+    }
+
+    func fetchFiles(_ relativePaths: [String], for mount: RemoteMountSpec) async throws -> [RemoteFileEntry] {
+        let (err, files, stamps) = lock.withLock {
+            (simulatedError, storage[mount.id] ?? [:], timestamps[mount.id] ?? [:])
+        }
+        if let err { throw err }
+        return relativePaths.compactMap { path in
+            files[path].map {
+                RemoteFileEntry(relativePath: path, modificationTimestamp: stamps[path] ?? 0, content: $0)
+            }
+        }
+    }
+
+    func pushFile(content: String, relativePath: String, for mount: RemoteMountSpec) async throws -> TimeInterval {
+        let failure: Error? = lock.withLock {
+            if let simulatedError {
+                return simulatedError
+            }
+            if failPushesOnly {
+                return RemoteWorkspaceError.transportTimeout(host: mount.host)
+            }
+            return nil
+        }
+        if let failure { throw failure }
+
+        return lock.withLock {
+            nextTimestamp += 1
+            let stamp = nextTimestamp
+            storage[mount.id, default: [:]][relativePath] = content
+            timestamps[mount.id, default: [:]][relativePath] = stamp
+            pushes.append(RecordedPush(relativePath: relativePath, content: content))
+            return stamp
+        }
+    }
+
+    func deleteFile(relativePath: String, for mount: RemoteMountSpec) async throws {
+        let err = lock.withLock { () -> Error? in
+            if let simulatedError { return simulatedError }
+            _ = storage[mount.id]?.removeValue(forKey: relativePath)
+            _ = timestamps[mount.id]?.removeValue(forKey: relativePath)
+            return nil
+        }
+        if let err { throw err }
+    }
 }
 
 private final class GatedPushRemoteTransport: RemoteFileTransport, @unchecked Sendable {
