@@ -1,6 +1,7 @@
 import AppKit
 import FolioEngineFFI
 import Foundation
+import os
 
 extension MarkdownStylePass {
 
@@ -743,16 +744,24 @@ extension MarkdownLiveStyler {
         }
     }
 
-    nonisolated(unsafe) static let collapsedTokenAttributes: [NSAttributedString.Key: Any] = [
-        .foregroundColor: NSColor.clear,
-        .backgroundColor: NSColor.clear,
-        .font: NSFont.systemFont(ofSize: 0.001),
-        .kern: 0.0,
-        .underlineStyle: 0,
-        .strikethroughStyle: 0,
-        collapsedTokenAttributeKey: true,
-        noSpellCheckAttributeKey: true
-    ]
+    private static let collapsedTokenAttributesStorage = OSAllocatedUnfairLock<
+        [NSAttributedString.Key: Any]
+    >(
+        uncheckedState: [
+            .foregroundColor: NSColor.clear,
+            .backgroundColor: NSColor.clear,
+            .font: NSFont.systemFont(ofSize: 0.001),
+            .kern: 0.0,
+            .underlineStyle: 0,
+            .strikethroughStyle: 0,
+            collapsedTokenAttributeKey: true,
+            noSpellCheckAttributeKey: true
+        ]
+    )
+
+    static var collapsedTokenAttributes: [NSAttributedString.Key: Any] {
+        collapsedTokenAttributesStorage.withLockUnchecked { $0 }
+    }
 
     static func collapseWhitespaceRange(
         in storage: NSTextStorage,

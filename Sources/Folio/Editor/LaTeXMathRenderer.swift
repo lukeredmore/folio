@@ -1,6 +1,7 @@
 import AppKit
-import Foundation
 import FolioEngineFFI
+import Foundation
+import os
 
 public enum MathFontStyle: Equatable {
     case italicVariable, romanUpright, boldUpright, calligraphic
@@ -66,8 +67,9 @@ public final class LaTeXMathRenderer {
         }
     }
 
-    private static let fontCacheLock = NSLock()
-    nonisolated(unsafe) private static var fallbackFontCache: [MathFontCacheKey: NSFont] = [:]
+    private static let fallbackFontCache = OSAllocatedUnfairLock<[MathFontCacheKey: NSFont]>(
+        uncheckedState: [:]
+    )
 
     /// Returns cached 2D display-math layout and standalone macro-block classification for draw passes.
     public static func layoutDisplayMath(
@@ -171,12 +173,9 @@ public final class LaTeXMathRenderer {
 
     static func font(for style: MathFontStyle, size: CGFloat) -> NSFont {
         let key = MathFontCacheKey(style: style, quantizedSize: Int((size * 100.0).rounded()))
-        fontCacheLock.lock()
-        if let cached = fallbackFontCache[key] {
-            fontCacheLock.unlock()
+        if let cached = fallbackFontCache.withLockUnchecked({ $0[key] }) {
             return cached
         }
-        fontCacheLock.unlock()
 
         let resolved: NSFont
         switch style {
@@ -206,9 +205,7 @@ public final class LaTeXMathRenderer {
                 NSFont(name: "Times New Roman", size: size * 1.45)
                 ?? NSFont.systemFont(ofSize: size * 1.45, weight: .light)
         }
-        fontCacheLock.lock()
-        fallbackFontCache[key] = resolved
-        fontCacheLock.unlock()
+        fallbackFontCache.withLockUnchecked { $0[key] = resolved }
         return resolved
     }
 

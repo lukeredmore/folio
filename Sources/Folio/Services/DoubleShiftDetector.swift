@@ -1,4 +1,5 @@
 import AppKit
+import os
 import SwiftUI
 
 /// State machine that detects an IntelliJ-style double-Shift tap (`Shift-Shift`)
@@ -106,7 +107,7 @@ struct DoubleShiftEventMonitorAccessor: NSViewRepresentable {
         weak var viewModel: EditorWorkspaceViewModel?
         weak var attachedWindow: NSWindow?
         var detector = DoubleShiftDetector()
-        nonisolated(unsafe) var localMonitor: Any?
+        private let localMonitor = OSAllocatedUnfairLock<Any?>(uncheckedState: nil)
 
         var owningWindow: NSWindow? {
             attachedWindow ?? viewModel?.hostWindow
@@ -118,17 +119,31 @@ struct DoubleShiftEventMonitorAccessor: NSViewRepresentable {
         }
 
         deinit {
-            if let monitor = localMonitor {
+            let monitor = localMonitor.withLockUnchecked { state -> Any? in
+                let current = state
+                state = nil
+                return current
+            }
+            if let monitor {
                 NSEvent.removeMonitor(monitor)
             }
         }
 
         func startMonitoring() {
-            guard localMonitor == nil else { return }
-            localMonitor = NSEvent.addLocalMonitorForEvents(
+            let alreadyMonitoring = localMonitor.withLockUnchecked { $0 != nil }
+            guard !alreadyMonitoring else { return }
+            let monitor = NSEvent.addLocalMonitorForEvents(
                 matching: [.flagsChanged, .keyDown, .leftMouseDown, .rightMouseDown]
             ) { [weak self] event in
                 self?.processMonitoredEvent(event) ?? event
+            }
+            let duplicate = localMonitor.withLockUnchecked { state -> Any? in
+                guard state == nil else { return monitor }
+                state = monitor
+                return nil
+            }
+            if let duplicate {
+                NSEvent.removeMonitor(duplicate)
             }
         }
 
@@ -178,9 +193,13 @@ struct DoubleShiftEventMonitorAccessor: NSViewRepresentable {
         }
 
         func stopMonitoring() {
-            if let monitor = localMonitor {
+            let monitor = localMonitor.withLockUnchecked { state -> Any? in
+                let current = state
+                state = nil
+                return current
+            }
+            if let monitor {
                 NSEvent.removeMonitor(monitor)
-                localMonitor = nil
             }
         }
 

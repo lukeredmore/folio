@@ -8,13 +8,12 @@ public struct ExpandedDiagram: Identifiable {
 }
 
 extension HybridMarkdownTextView {
-    private static let expandIconLock = NSLock()
-    nonisolated(unsafe) private static var cachedExpandSymbol: NSImage? = {
+    private static let cachedExpandSymbol: NSImage? = {
         let configuration = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
         return NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: "Expand diagram")?
             .withSymbolConfiguration(configuration)
     }()
-    nonisolated(unsafe) private static var cachedTintedExpandIcons: [Int: NSImage] = [:]
+    private static var cachedTintedExpandIcons: [Int: NSImage] = [:]
 
     /// Card rect of a rendered Mermaid block, in view coordinates (matches the card drawing).
     func diagramCardRect(for fullBlockRange: NSRange) -> NSRect? {
@@ -44,9 +43,7 @@ extension HybridMarkdownTextView {
 
         guard let symbol = Self.cachedExpandSymbol else { return }
         let colorKey = fgColor.hashValue
-        Self.expandIconLock.lock()
         var tinted = Self.cachedTintedExpandIcons[colorKey]
-        Self.expandIconLock.unlock()
 
         if tinted == nil {
             let rendered = DiagramImageRenderer.rasterizeVectorImage(
@@ -57,12 +54,10 @@ extension HybridMarkdownTextView {
                     return true
                 }
             )
-            Self.expandIconLock.lock()
             if Self.cachedTintedExpandIcons.count > 16 {
                 Self.cachedTintedExpandIcons.removeAll(keepingCapacity: true)
             }
             Self.cachedTintedExpandIcons[colorKey] = rendered
-            Self.expandIconLock.unlock()
             tinted = rendered
         }
 

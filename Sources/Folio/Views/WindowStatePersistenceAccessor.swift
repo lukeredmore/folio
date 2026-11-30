@@ -1,4 +1,5 @@
 import AppKit
+import os
 import SwiftUI
 
 final class PassThroughAccessorNSView: NSView {
@@ -43,7 +44,7 @@ struct WindowStatePersistenceAccessor: NSViewRepresentable {
     final class Coordinator: NSObject {
         let userDefaults: UserDefaults
         weak var attachedWindow: NSWindow?
-        nonisolated(unsafe) var mouseMonitor: Any?
+        private let mouseMonitor = OSAllocatedUnfairLock<Any?>(uncheckedState: nil)
         weak var forwardedToolbarMouseWindow: NSWindow?
 
         init(userDefaults: UserDefaults) {
@@ -51,7 +52,12 @@ struct WindowStatePersistenceAccessor: NSViewRepresentable {
         }
 
         deinit {
-            if let monitor = mouseMonitor { NSEvent.removeMonitor(monitor) }
+            let monitor = mouseMonitor.withLockUnchecked { state -> Any? in
+                let current = state
+                state = nil
+                return current
+            }
+            if let monitor { NSEvent.removeMonitor(monitor) }
             NotificationCenter.default.removeObserver(self)
         }
 
@@ -140,17 +146,30 @@ struct WindowStatePersistenceAccessor: NSViewRepresentable {
                 removeFullScreenToolbarMouseMonitor()
                 return
             }
-            guard mouseMonitor == nil else { return }
-            mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
+            let alreadyMonitoring = mouseMonitor.withLockUnchecked { $0 != nil }
+            guard !alreadyMonitoring else { return }
+            let monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
                 self?.handleFullScreenToolbarMouseEvent(event) ?? event
+            }
+            let duplicate = mouseMonitor.withLockUnchecked { state -> Any? in
+                guard state == nil else { return monitor }
+                state = monitor
+                return nil
+            }
+            if let duplicate {
+                NSEvent.removeMonitor(duplicate)
             }
         }
 
         func removeFullScreenToolbarMouseMonitor() {
             forwardedToolbarMouseWindow = nil
-            if let monitor = mouseMonitor {
+            let monitor = mouseMonitor.withLockUnchecked { state -> Any? in
+                let current = state
+                state = nil
+                return current
+            }
+            if let monitor {
                 NSEvent.removeMonitor(monitor)
-                mouseMonitor = nil
             }
         }
 

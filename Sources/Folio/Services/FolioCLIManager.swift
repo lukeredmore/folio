@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 
 /// Manages installation of the `folio` terminal command (`folio <path>`) on first launch
 /// and coordinates opening files/folders requested from the command line.
@@ -10,11 +11,20 @@ public final class FolioCLIManager {
     public static let cliInstalledDefaultsKey = "Folio.CLIInstalled.v1"
     public static let cliInstalledPathDefaultsKey = "Folio.CLIInstalledPath.v1"
 
-    nonisolated(unsafe) private var signalSource: DispatchSourceSignal?
+    private let signalSource = OSAllocatedUnfairLock<DispatchSourceSignal?>(uncheckedState: nil)
     private var activeQueueFileURL = FolioCLIManager.defaultQueueFileURL
     private var onOpenRequestsHandler: (@MainActor ([FolioCLIOpenRequest]) -> Void)?
 
     public init() {}
+
+    deinit {
+        let source = signalSource.withLockUnchecked { state -> DispatchSourceSignal? in
+            let current = state
+            state = nil
+            return current
+        }
+        source?.cancel()
+    }
 
     public static var defaultQueueFileURL: URL {
         let appSupport =
@@ -175,7 +185,8 @@ public final class FolioCLIManager {
     ) {
         self.activeQueueFileURL = queueFileURL
         self.onOpenRequestsHandler = onOpenRequests
-        guard signalSource == nil else { return }
+        let alreadyListening = signalSource.withLockUnchecked { $0 != nil }
+        guard !alreadyListening else { return }
         signal(SIGUSR1, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
         source.setEventHandler { [weak self] in
@@ -188,7 +199,12 @@ public final class FolioCLIManager {
             }
         }
         source.resume()
-        signalSource = source
+        let duplicate = signalSource.withLockUnchecked { state -> DispatchSourceSignal? in
+            guard state == nil else { return source }
+            state = source
+            return nil
+        }
+        duplicate?.cancel()
     }
 
     public func startListeningForCLIOpenSignal(

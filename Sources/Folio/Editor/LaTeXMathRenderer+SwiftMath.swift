@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 import SwiftMath
 
 private struct SwiftMathCacheKey: Hashable {
@@ -10,47 +11,59 @@ private struct SwiftMathCacheKey: Hashable {
 }
 
 extension LaTeXMathRenderer {
-    private static let swiftMathLock = NSRecursiveLock()
-    nonisolated(unsafe) private static var didRegisterSymbols = false
-    nonisolated(unsafe) private static var fontCache: [Int: MTFont] = [:]
-    nonisolated(unsafe) private static var layoutCache: [SwiftMathCacheKey: MathLayoutBox] = [:]
-    nonisolated(unsafe) private static var resolvedLayoutCache: [SwiftMathCacheKey: DisplayMathLayout] = [:]
-    nonisolated(unsafe) private static var activeDocumentMacros: [String: LaTeXMacroDefinition] = [:]
-    nonisolated(unsafe) private static var activeMacrosVersion: UInt64 = 1
-    nonisolated(unsafe) private static var registeredOperators: [String: (text: String, hasLimits: Bool)] = [:]
+    private struct SwiftMathState {
+        var didRegisterSymbols = false
+        var fontCache: [Int: MTFont] = [:]
+        var layoutCache: [SwiftMathCacheKey: MathLayoutBox] = [:]
+        var resolvedLayoutCache: [SwiftMathCacheKey: DisplayMathLayout] = [:]
+        var activeDocumentMacros: [String: LaTeXMacroDefinition] = [:]
+        var activeMacrosVersion: UInt64 = 1
+        var registeredOperators: [String: (text: String, hasLimits: Bool)] = [:]
+    }
+
+    private enum ResolvedLookupResult {
+        case resolved(DisplayMathLayout)
+        case nativeBox(MathLayoutBox, resolvedKey: SwiftMathCacheKey)
+        case miss(
+            resolvedKey: SwiftMathCacheKey,
+            swiftCacheKey: SwiftMathCacheKey,
+            activeMacros: [String: LaTeXMacroDefinition]
+        )
+    }
+
+    private static let swiftMathState = OSAllocatedUnfairLock(uncheckedState: SwiftMathState())
 
     public static func setDocumentMacros(_ macros: [String: LaTeXMacroDefinition]) {
-        swiftMathLock.lock()
-        defer { swiftMathLock.unlock() }
-        if activeDocumentMacros != macros {
-            activeDocumentMacros = macros
-            activeMacrosVersion &+= 1
-            if activeMacrosVersion == 0 { activeMacrosVersion = 1 }
-            registerExtraSymbolsUnlocked()
-            registerCustomOperatorsUnlocked(from: macros)
+        swiftMathState.withLockUnchecked { state in
+            if state.activeDocumentMacros != macros {
+                state.activeDocumentMacros = macros
+                state.activeMacrosVersion &+= 1
+                if state.activeMacrosVersion == 0 { state.activeMacrosVersion = 1 }
+                registerExtraSymbols(&state)
+                registerCustomOperators(from: macros, state: &state)
+            }
         }
     }
 
     public static func currentDocumentMacros() -> [String: LaTeXMacroDefinition] {
-        swiftMathLock.lock()
-        defer { swiftMathLock.unlock() }
-        return activeDocumentMacros
+        swiftMathState.withLockUnchecked { $0.activeDocumentMacros }
     }
 
     public static func currentMacrosVersion() -> UInt64 {
-        swiftMathLock.lock()
-        defer { swiftMathLock.unlock() }
-        return activeMacrosVersion
+        swiftMathState.withLockUnchecked { $0.activeMacrosVersion }
     }
 
     static func registerCustomOperators(from macros: [String: LaTeXMacroDefinition]) {
-        swiftMathLock.lock()
-        defer { swiftMathLock.unlock() }
-        registerExtraSymbolsUnlocked()
-        registerCustomOperatorsUnlocked(from: macros)
+        swiftMathState.withLockUnchecked { state in
+            registerExtraSymbols(&state)
+            registerCustomOperators(from: macros, state: &state)
+        }
     }
 
-    private static func registerCustomOperatorsUnlocked(from macros: [String: LaTeXMacroDefinition]) {
+    private static func registerCustomOperators(
+        from macros: [String: LaTeXMacroDefinition],
+        state: inout SwiftMathState
+    ) {
         for definition in macros.values {
             guard let opText = definition.operatorText else { continue }
             let symbolName =
@@ -58,7 +71,7 @@ extension LaTeXMathRenderer {
                 ? String(definition.name.dropFirst())
                 : definition.name
             guard !symbolName.isEmpty else { continue }
-            if let existing = registeredOperators[symbolName],
+            if let existing = state.registeredOperators[symbolName],
                 existing.text == opText,
                 existing.hasLimits == definition.operatorHasLimits
             {
@@ -68,11 +81,14 @@ extension LaTeXMathRenderer {
                 latexSymbol: symbolName,
                 value: MTMathAtomFactory.operatorWithName(opText, limits: definition.operatorHasLimits)
             )
-            registeredOperators[symbolName] = (opText, definition.operatorHasLimits)
+            state.registeredOperators[symbolName] = (opText, definition.operatorHasLimits)
         }
     }
 
-    private static func macrosVersionKeyUnlocked(for explicitMacros: [String: LaTeXMacroDefinition]?) -> UInt64 {
+    private static func macrosVersionKey(
+        for explicitMacros: [String: LaTeXMacroDefinition]?,
+        activeMacrosVersion: UInt64
+    ) -> UInt64 {
         guard let explicitMacros else {
             return activeMacrosVersion & 0x7FFF_FFFF_FFFF_FFFF
         }
@@ -112,63 +128,110 @@ extension LaTeXMathRenderer {
         macros: [String: LaTeXMacroDefinition]?
     ) -> DisplayMathLayout {
         let baseTenths = Int((baseFontSize * 10.0).rounded())
-        swiftMathLock.lock()
-        let versionKey = macrosVersionKeyUnlocked(for: macros)
-        let resolvedKey = SwiftMathCacheKey(
-            latex: latex,
-            macrosVersion: versionKey,
-            fontSizeTenths: baseTenths,
-            isDisplayStyle: isDisplayStyle
-        )
-        if let cached = resolvedLayoutCache[resolvedKey] {
-            swiftMathLock.unlock()
-            return cached
+        let effectiveSize = isDisplayStyle ? baseFontSize * 1.18 : baseFontSize * 1.04
+        let sizeTenths = Int((effectiveSize * 10.0).rounded())
+
+        let lookup = swiftMathState.withLockUnchecked { state -> ResolvedLookupResult in
+            let versionKey = macrosVersionKey(for: macros, activeMacrosVersion: state.activeMacrosVersion)
+            let resolvedKey = SwiftMathCacheKey(
+                latex: latex,
+                macrosVersion: versionKey,
+                fontSizeTenths: baseTenths,
+                isDisplayStyle: isDisplayStyle
+            )
+            if let cached = state.resolvedLayoutCache[resolvedKey] {
+                return .resolved(cached)
+            }
+            let swiftCacheKey = SwiftMathCacheKey(
+                latex: latex,
+                macrosVersion: versionKey,
+                fontSizeTenths: sizeTenths,
+                isDisplayStyle: isDisplayStyle
+            )
+            if let cachedBox = state.layoutCache[swiftCacheKey] {
+                return .nativeBox(cachedBox, resolvedKey: resolvedKey)
+            }
+            return .miss(
+                resolvedKey: resolvedKey,
+                swiftCacheKey: swiftCacheKey,
+                activeMacros: state.activeDocumentMacros
+            )
         }
-        if let nativeBox = layoutWithSwiftMathUnlocked(
-            latex,
-            baseFontSize: baseFontSize,
-            isDisplayStyle: isDisplayStyle,
-            macros: macros,
-            versionKey: versionKey
-        ) {
+
+        switch lookup {
+        case .resolved(let cached):
+            return cached
+        case let .nativeBox(cachedBox, resolvedKey):
             let isStandalone =
-                isDisplayStyle && nativeBox.width == 0 && LaTeXMacroExpander.isStandaloneMacroDefinitionBlock(latex)
-            let layout = DisplayMathLayout(box: nativeBox, isStandaloneMacroDefinitionBlock: isStandalone)
-            storeResolvedLayoutUnlocked(layout, for: resolvedKey)
-            swiftMathLock.unlock()
+                isDisplayStyle && cachedBox.width == 0 && LaTeXMacroExpander.isStandaloneMacroDefinitionBlock(latex)
+            let layout = DisplayMathLayout(box: cachedBox, isStandaloneMacroDefinitionBlock: isStandalone)
+            swiftMathState.withLockUnchecked { state in
+                storeResolvedLayout(layout, for: resolvedKey, state: &state)
+            }
+            return layout
+        case let .miss(resolvedKey, swiftCacheKey, activeMacros):
+            var effectiveMacros = activeMacros
+            if let macros {
+                for (k, v) in macros { effectiveMacros[k] = v }
+            }
+            let (expanded, tag) = LaTeXMacroExpander.expandAndNormalize(latex, macros: effectiveMacros)
+            let isStandaloneWhenEmpty =
+                isDisplayStyle && expanded.isEmpty && LaTeXMacroExpander.isStandaloneMacroDefinitionBlock(latex)
+
+            let nativeLayout = swiftMathState.withLockUnchecked { state -> DisplayMathLayout? in
+                registerExtraSymbols(&state)
+                registerCustomOperators(from: effectiveMacros, state: &state)
+                guard
+                    let nativeBox = typesetExpandedSwiftMath(
+                        expanded,
+                        tag: tag,
+                        cacheKey: swiftCacheKey,
+                        sizeTenths: sizeTenths,
+                        baseFontSize: baseFontSize,
+                        isDisplayStyle: isDisplayStyle,
+                        state: &state
+                    )
+                else {
+                    return nil
+                }
+                let layout = DisplayMathLayout(
+                    box: nativeBox,
+                    isStandaloneMacroDefinitionBlock: nativeBox.width == 0 && isStandaloneWhenEmpty
+                )
+                storeResolvedLayout(layout, for: resolvedKey, state: &state)
+                return layout
+            }
+            if let nativeLayout {
+                return nativeLayout
+            }
+
+            let fallbackBox = layoutWithFallbackEngine(
+                expanded.isEmpty ? latex : expanded,
+                baseFontSize: baseFontSize,
+                isDisplayStyle: isDisplayStyle,
+                tag: tag
+            )
+            let layout = DisplayMathLayout(
+                box: fallbackBox,
+                isStandaloneMacroDefinitionBlock: isStandaloneWhenEmpty
+                    || (isDisplayStyle && fallbackBox.width == 0 && LaTeXMacroExpander.isStandaloneMacroDefinitionBlock(latex))
+            )
+            swiftMathState.withLockUnchecked { state in
+                storeResolvedLayout(layout, for: resolvedKey, state: &state)
+            }
             return layout
         }
-        var effectiveMacros = activeDocumentMacros
-        if let macros {
-            for (k, v) in macros { effectiveMacros[k] = v }
-        }
-        let (expanded, tag) = LaTeXMacroExpander.expandAndNormalize(latex, macros: effectiveMacros)
-        let isStandalone =
-            isDisplayStyle && expanded.isEmpty && LaTeXMacroExpander.isStandaloneMacroDefinitionBlock(latex)
-        swiftMathLock.unlock()
-
-        let fallbackBox = layoutWithFallbackEngine(
-            expanded.isEmpty ? latex : expanded,
-            baseFontSize: baseFontSize,
-            isDisplayStyle: isDisplayStyle,
-            tag: tag
-        )
-        let layout = DisplayMathLayout(
-            box: fallbackBox,
-            isStandaloneMacroDefinitionBlock: isStandalone
-                || (isDisplayStyle && fallbackBox.width == 0 && LaTeXMacroExpander.isStandaloneMacroDefinitionBlock(latex))
-        )
-        swiftMathLock.lock()
-        storeResolvedLayoutUnlocked(layout, for: resolvedKey)
-        swiftMathLock.unlock()
-        return layout
     }
 
-    private static func storeResolvedLayoutUnlocked(_ layout: DisplayMathLayout, for key: SwiftMathCacheKey) {
-        if resolvedLayoutCache.count >= 1024 {
-            resolvedLayoutCache.removeAll(keepingCapacity: true)
+    private static func storeResolvedLayout(
+        _ layout: DisplayMathLayout,
+        for key: SwiftMathCacheKey,
+        state: inout SwiftMathState
+    ) {
+        if state.resolvedLayoutCache.count >= 1024 {
+            state.resolvedLayoutCache.removeAll(keepingCapacity: true)
         }
-        resolvedLayoutCache[key] = layout
+        state.resolvedLayoutCache[key] = layout
     }
 
     public static func layoutWithSwiftMath(
@@ -177,45 +240,60 @@ extension LaTeXMathRenderer {
         isDisplayStyle: Bool,
         macros: [String: LaTeXMacroDefinition]? = nil
     ) -> MathLayoutBox? {
-        swiftMathLock.lock()
-        defer { swiftMathLock.unlock() }
-        let versionKey = macrosVersionKeyUnlocked(for: macros)
-        return layoutWithSwiftMathUnlocked(
-            latex,
-            baseFontSize: baseFontSize,
-            isDisplayStyle: isDisplayStyle,
-            macros: macros,
-            versionKey: versionKey
-        )
-    }
-
-    private static func layoutWithSwiftMathUnlocked(
-        _ latex: String,
-        baseFontSize: CGFloat,
-        isDisplayStyle: Bool,
-        macros: [String: LaTeXMacroDefinition]?,
-        versionKey: UInt64
-    ) -> MathLayoutBox? {
-        registerExtraSymbolsUnlocked()
         let effectiveSize = isDisplayStyle ? baseFontSize * 1.18 : baseFontSize * 1.04
         let sizeTenths = Int((effectiveSize * 10.0).rounded())
-        let cacheKey = SwiftMathCacheKey(
-            latex: latex,
-            macrosVersion: versionKey,
-            fontSizeTenths: sizeTenths,
-            isDisplayStyle: isDisplayStyle
-        )
-        if let cached = layoutCache[cacheKey] {
+
+        let initial: (cached: MathLayoutBox?, cacheKey: SwiftMathCacheKey, activeMacros: [String: LaTeXMacroDefinition]) =
+            swiftMathState.withLockUnchecked { state in
+                let versionKey = macrosVersionKey(for: macros, activeMacrosVersion: state.activeMacrosVersion)
+                let cacheKey = SwiftMathCacheKey(
+                    latex: latex,
+                    macrosVersion: versionKey,
+                    fontSizeTenths: sizeTenths,
+                    isDisplayStyle: isDisplayStyle
+                )
+                if let cached = state.layoutCache[cacheKey] {
+                    return (cached, cacheKey, [:])
+                }
+                return (nil, cacheKey, state.activeDocumentMacros)
+            }
+        if let cached = initial.cached {
             return cached
         }
 
-        var effectiveMacros = activeDocumentMacros
+        var effectiveMacros = initial.activeMacros
         if let macros {
             for (k, v) in macros { effectiveMacros[k] = v }
         }
-        registerCustomOperatorsUnlocked(from: effectiveMacros)
-
         let (expanded, tag) = LaTeXMacroExpander.expandAndNormalize(latex, macros: effectiveMacros)
+
+        return swiftMathState.withLockUnchecked { state in
+            registerExtraSymbols(&state)
+            registerCustomOperators(from: effectiveMacros, state: &state)
+            return typesetExpandedSwiftMath(
+                expanded,
+                tag: tag,
+                cacheKey: initial.cacheKey,
+                sizeTenths: sizeTenths,
+                baseFontSize: baseFontSize,
+                isDisplayStyle: isDisplayStyle,
+                state: &state
+            )
+        }
+    }
+
+    private static func typesetExpandedSwiftMath(
+        _ expanded: String,
+        tag: String?,
+        cacheKey: SwiftMathCacheKey,
+        sizeTenths: Int,
+        baseFontSize: CGFloat,
+        isDisplayStyle: Bool,
+        state: inout SwiftMathState
+    ) -> MathLayoutBox? {
+        if let cached = state.layoutCache[cacheKey] {
+            return cached
+        }
         if expanded.isEmpty {
             let emptyBox = MathLayoutBox(
                 width: 0,
@@ -224,52 +302,55 @@ extension LaTeXMathRenderer {
                 tag: tag,
                 usesNativeOpenTypeMath: true
             ) { _, _, _ in }
-            if layoutCache.count >= 512 {
-                layoutCache.removeAll(keepingCapacity: true)
+            if state.layoutCache.count >= 512 {
+                state.layoutCache.removeAll(keepingCapacity: true)
             }
-            layoutCache[cacheKey] = emptyBox
+            state.layoutCache[cacheKey] = emptyBox
             return emptyBox
         }
 
         let box: MathLayoutBox
         if expanded.contains("\\boxed"),
-            let boxedComposite = layoutBoxedSwiftMathUnlocked(
+            let boxedComposite = layoutBoxedSwiftMath(
                 expanded,
                 sizeTenths: sizeTenths,
                 baseFontSize: baseFontSize,
                 isDisplayStyle: isDisplayStyle,
-                tag: tag
+                tag: tag,
+                state: &state
             )
         {
             box = boxedComposite
-        } else if let single = layoutSingleSwiftMathUnlocked(
+        } else if let single = layoutSingleSwiftMath(
             expanded,
             sizeTenths: sizeTenths,
             baseFontSize: baseFontSize,
             isDisplayStyle: isDisplayStyle,
-            tag: tag
+            tag: tag,
+            state: &state
         ) {
             box = single
         } else {
             return nil
         }
 
-        if layoutCache.count >= 512 {
-            layoutCache.removeAll(keepingCapacity: true)
+        if state.layoutCache.count >= 512 {
+            state.layoutCache.removeAll(keepingCapacity: true)
         }
-        layoutCache[cacheKey] = box
+        state.layoutCache[cacheKey] = box
         return box
     }
 
-    private static func layoutSingleSwiftMathUnlocked(
+    private static func layoutSingleSwiftMath(
         _ latex: String,
         sizeTenths: Int,
         baseFontSize: CGFloat,
         isDisplayStyle: Bool,
-        tag: String?
+        tag: String?,
+        state: inout SwiftMathState
     ) -> MathLayoutBox? {
-        guard let mathList = buildMathListUnlocked(from: latex),
-            let mtFont = mtFontUnlocked(sizeTenths: sizeTenths),
+        guard let mathList = buildMathList(from: latex),
+            let mtFont = mtFont(sizeTenths: sizeTenths, state: &state),
             let displayList = mathList.folioTypeset(
                 font: mtFont,
                 style: isDisplayStyle ? .display : .text
@@ -296,21 +377,26 @@ extension LaTeXMathRenderer {
                 cgContext.translateBy(x: originX, y: baselineY)
                 cgContext.scaleBy(x: 1.0, y: -1.0)
                 cgContext.textMatrix = .identity
-                displayList.folioDraw(in: cgContext, at: .zero, color: color)
+                swiftMathState.withLockUnchecked { _ in
+                    displayList.folioDraw(in: cgContext, at: .zero, color: color)
+                }
             } else {
                 cgContext.textMatrix = .identity
-                displayList.folioDraw(in: cgContext, at: CGPoint(x: originX, y: baselineY), color: color)
+                swiftMathState.withLockUnchecked { _ in
+                    displayList.folioDraw(in: cgContext, at: CGPoint(x: originX, y: baselineY), color: color)
+                }
             }
             cgContext.restoreGState()
         }
     }
 
-    private static func layoutBoxedSwiftMathUnlocked(
+    private static func layoutBoxedSwiftMath(
         _ expanded: String,
         sizeTenths: Int,
         baseFontSize: CGFloat,
         isDisplayStyle: Bool,
-        tag: String?
+        tag: String?,
+        state: inout SwiftMathState
     ) -> MathLayoutBox? {
         let chars = Array(expanded)
         var segments: [(text: String, isBoxed: Bool)] = []
@@ -356,12 +442,13 @@ extension LaTeXMathRenderer {
         var boxes: [(box: MathLayoutBox, isPunct: Bool)] = []
         for seg in segments {
             guard
-                let rawBox = layoutSingleSwiftMathUnlocked(
+                let rawBox = layoutSingleSwiftMath(
                     seg.text,
                     sizeTenths: sizeTenths,
                     baseFontSize: baseFontSize,
                     isDisplayStyle: isDisplayStyle,
-                    tag: nil
+                    tag: nil,
+                    state: &state
                 )
             else {
                 return nil
@@ -396,18 +483,18 @@ extension LaTeXMathRenderer {
         }
     }
 
-    private static func mtFontUnlocked(sizeTenths: Int) -> MTFont? {
-        if let cached = fontCache[sizeTenths] {
+    private static func mtFont(sizeTenths: Int, state: inout SwiftMathState) -> MTFont? {
+        if let cached = state.fontCache[sizeTenths] {
             return cached
         }
         let font = MTFontManager().font(withName: "latinmodern-math", size: CGFloat(sizeTenths) / 10.0)
         if let font {
-            fontCache[sizeTenths] = font
+            state.fontCache[sizeTenths] = font
         }
         return font
     }
 
-    private static func buildMathListUnlocked(from latex: String) -> MTMathList? {
+    private static func buildMathList(from latex: String) -> MTMathList? {
         var error: NSError?
         if let list = MTMathListBuilder.build(fromString: latex, error: &error), error == nil {
             return list
@@ -448,9 +535,9 @@ extension LaTeXMathRenderer {
         return result
     }
 
-    private static func registerExtraSymbolsUnlocked() {
-        guard !didRegisterSymbols else { return }
-        didRegisterSymbols = true
+    private static func registerExtraSymbols(_ state: inout SwiftMathState) {
+        guard !state.didRegisterSymbols else { return }
+        state.didRegisterSymbols = true
 
         let largeOps: [(String, String, Bool)] = [
             ("iint", "\u{222C}", false), ("iiint", "\u{222D}", false), ("iiiint", "\u{2A0C}", false),
