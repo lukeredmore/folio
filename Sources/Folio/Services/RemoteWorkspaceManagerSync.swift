@@ -6,8 +6,7 @@ extension RemoteWorkspaceManager {
     // MARK: - Background Polling & Auto-Reconnect
 
     public func startBackgroundSyncLoop(intervalSeconds: TimeInterval = 5.0) {
-        pollingTask?.cancel()
-        pollingTask = Task { [weak self] in
+        let task = Task { [weak self] in
             while !Task.isCancelled {
                 if let self = self {
                     await self.syncAllMounts()
@@ -15,11 +14,11 @@ extension RemoteWorkspaceManager {
                 try? await Task.sleep(nanoseconds: UInt64(max(0.2, intervalSeconds) * 1_000_000_000))
             }
         }
+        replacePollingTask(with: task)
     }
 
     public func stopBackgroundSyncLoop() {
-        pollingTask?.cancel()
-        pollingTask = nil
+        replacePollingTask(with: nil)
     }
 
     public func syncAllMounts(isBackground: Bool = true) async {
@@ -48,13 +47,12 @@ extension RemoteWorkspaceManager {
     public func syncMount(id: UUID, isManualRetry: Bool = false, isBackground: Bool = true) async -> Bool {
         guard let mount = mounts.first(where: { $0.id == id }) else { return false }
 
-        if let inFlight = inFlightMountSyncs[id] {
-            return await inFlight.task.value
+        if let inFlightTask = existingInFlightMountSyncTask(for: id) {
+            return await inFlightTask.value
         }
 
         if isManualRetry || !isBackground {
-            retryTasks[id]?.cancel()
-            retryTasks.removeValue(forKey: id)
+            cancelAndRemoveRetryTask(for: id)
             connectionStates[id] = .syncing(detail: "Reconnecting to \(mount.host)…")
         } else if connectionStates[id] == nil {
             connectionStates[id] = .syncing(detail: "Syncing \(mount.effectiveDisplayName)…")
@@ -64,9 +62,7 @@ extension RemoteWorkspaceManager {
         let task = Task { @MainActor [weak self] () -> Bool in
             guard let self else { return false }
             defer {
-                if self.inFlightMountSyncs[id]?.token == syncToken {
-                    self.inFlightMountSyncs.removeValue(forKey: id)
-                }
+                self.clearInFlightMountSync(for: id, matchingToken: syncToken)
             }
             guard let currentMount = self.mounts.first(where: { $0.id == id }) else { return false }
             do {
@@ -86,8 +82,7 @@ extension RemoteWorkspaceManager {
 
                 guard !Task.isCancelled, self.mounts.contains(where: { $0.id == id }) else { return false }
 
-                self.retryTasks[id]?.cancel()
-                self.retryTasks.removeValue(forKey: id)
+                self.cancelAndRemoveRetryTask(for: id)
                 self.retryCounts[id] = 0
                 self.connectionStates[id] = .connected
 
@@ -99,15 +94,15 @@ extension RemoteWorkspaceManager {
                 return false
             }
         }
-        inFlightMountSyncs[id] = (syncToken, task)
+        setInFlightMountSync(for: id, token: syncToken, task: task)
         return await task.value
     }
 
     // MARK: - Optimistic Local Write + Background Push
 
     /// Writes `content` to the local mirror immediately (0 ms latency) and pushes it to the remote host.
-    /// If the connection is currently offline or fails, the write is queued in `pendingWriteQueue` and
-    /// pushed automatically as soon as connectivity recovers.
+    /// If the connection is currently offline or fails, the write is queued in `pendingWriteQueue`,
+    /// atomically persisted to disk, and pushed automatically as soon as connectivity recovers.
     public func saveRemoteFile(at url: URL, content: String) async {
         guard let resolved = resolveMount(for: url) else { return }
         let mount = resolved.mount
@@ -116,14 +111,17 @@ extension RemoteWorkspaceManager {
             relativePath = (mount.remotePath as NSString).lastPathComponent
         }
 
-        let stdURL = url.standardizedFileURL
+        let stdURL =
+            relativePath.isEmpty
+            ? url.standardizedFileURL
+            : localFileURL(for: relativePath, in: mount)
         nextPendingWriteRevision &+= 1
         let writeRevision = nextPendingWriteRevision
         latestWriteRevisions[stdURL] = writeRevision
 
-        let parentDir = url.deletingLastPathComponent()
+        let parentDir = stdURL.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
-        try? content.write(to: url, atomically: true, encoding: .utf8)
+        try? content.write(to: stdURL, atomically: true, encoding: .utf8)
 
         fileSyncStatuses[stdURL] = .syncing
 
@@ -133,14 +131,16 @@ extension RemoteWorkspaceManager {
                 mountID: mount.id,
                 relativePath: relativePath,
                 localFileURL: stdURL,
+                content: content,
                 queuedAt: Date(),
                 revision: writeRevision
             ))
+        persistPendingWriteJournal()
 
         do {
             let mtime = try await transport.pushFile(content: content, relativePath: relativePath, for: mount)
             let newHash = SHA256.hash(data: Data(content.utf8)).map { String(format: "%02x", $0) }.joined()
-            pendingWriteQueue.removeAll(where: { $0.localFileURL == stdURL && $0.revision <= writeRevision })
+            removePendingWrites(forLocalURL: stdURL, upToRevision: writeRevision)
 
             let hasNewerRevision =
                 (latestWriteRevisions[stdURL] ?? writeRevision) > writeRevision
@@ -154,8 +154,7 @@ extension RemoteWorkspaceManager {
                 fileSyncStatuses[stdURL] = .synced
             }
 
-            retryTasks[mount.id]?.cancel()
-            retryTasks.removeValue(forKey: mount.id)
+            cancelAndRemoveRetryTask(for: mount.id)
             retryCounts[mount.id] = 0
             connectionStates[mount.id] = .connected
             notifyMirrorUpdated(mount.id, [stdURL])
@@ -168,42 +167,60 @@ extension RemoteWorkspaceManager {
     }
 
     func flushPendingWrites(for mount: RemoteMountSpec) async throws {
-        let itemsForMount = pendingWriteQueue.filter { $0.mountID == mount.id }
+        let itemsForMount =
+            pendingWriteQueue
+            .filter { $0.mountID == mount.id }
+            .sorted { $0.revision < $1.revision }
         guard !itemsForMount.isEmpty else { return }
 
         for item in itemsForMount {
-            guard pendingWriteQueue.contains(where: { $0.localFileURL == item.localFileURL && $0.revision >= item.revision }) else {
+            guard
+                let currentQueued =
+                    pendingWriteQueue
+                    .filter({ $0.localFileURL == item.localFileURL && $0.revision >= item.revision })
+                    .max(by: { $0.revision < $1.revision })
+            else {
                 continue
             }
-            let snapshotRevision = max(item.revision, latestWriteRevisions[item.localFileURL] ?? item.revision)
-            guard let localContent = try? String(contentsOf: item.localFileURL, encoding: .utf8) else {
-                pendingWriteQueue.removeAll(where: { $0.localFileURL == item.localFileURL && $0.revision <= snapshotRevision })
-                continue
+            let snapshotRevision = max(
+                currentQueued.revision,
+                latestWriteRevisions[currentQueued.localFileURL] ?? currentQueued.revision
+            )
+            let localContent: String
+            if let diskContent = try? String(contentsOf: currentQueued.localFileURL, encoding: .utf8) {
+                localContent = diskContent
+            } else {
+                localContent = currentQueued.content
+                try? FileManager.default.createDirectory(
+                    at: currentQueued.localFileURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try? localContent.write(to: currentQueued.localFileURL, atomically: true, encoding: .utf8)
             }
-            fileSyncStatuses[item.localFileURL] = .syncing
+            fileSyncStatuses[currentQueued.localFileURL] = .syncing
             do {
                 let mtime = try await transport.pushFile(
                     content: localContent,
-                    relativePath: item.relativePath,
+                    relativePath: currentQueued.relativePath,
                     for: mount
                 )
                 let newHash = SHA256.hash(data: Data(localContent.utf8)).map { String(format: "%02x", $0) }.joined()
-                pendingWriteQueue.removeAll(where: { $0.localFileURL == item.localFileURL && $0.revision <= snapshotRevision })
+                removePendingWrites(forLocalURL: currentQueued.localFileURL, upToRevision: snapshotRevision)
 
                 let hasNewerRevision =
-                    (latestWriteRevisions[item.localFileURL] ?? snapshotRevision) > snapshotRevision
-                    || pendingWriteQueue.contains(where: { $0.localFileURL == item.localFileURL })
+                    (latestWriteRevisions[currentQueued.localFileURL] ?? snapshotRevision) > snapshotRevision
+                    || pendingWriteQueue.contains(where: { $0.localFileURL == currentQueued.localFileURL })
                 if !hasNewerRevision {
                     try? FileManager.default.setAttributes(
                         [.modificationDate: Date(timeIntervalSince1970: mtime)],
-                        ofItemAtPath: item.localFileURL.path
+                        ofItemAtPath: currentQueued.localFileURL.path
                     )
-                    lastSyncedContentHashes[item.localFileURL] = newHash
-                    fileSyncStatuses[item.localFileURL] = .synced
+                    lastSyncedContentHashes[currentQueued.localFileURL] = newHash
+                    fileSyncStatuses[currentQueued.localFileURL] = .synced
                 }
             } catch {
-                if pendingWriteQueue.contains(where: { $0.localFileURL == item.localFileURL }) {
-                    fileSyncStatuses[item.localFileURL] = .pendingUpload
+                if pendingWriteQueue.contains(where: { $0.localFileURL == currentQueued.localFileURL }) {
+                    fileSyncStatuses[currentQueued.localFileURL] = .pendingUpload
                 }
                 throw error
             }
@@ -226,12 +243,12 @@ extension RemoteWorkspaceManager {
             nextRetryAt: nextRetry
         )
 
-        retryTasks[mount.id]?.cancel()
-        retryTasks[mount.id] = Task { [weak self] in
+        let retryTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(max(0.05, delay) * 1_000_000_000))
             guard !Task.isCancelled, let self = self else { return }
             _ = await self.syncMount(id: mount.id)
         }
+        replaceRetryTask(for: mount.id, with: retryTask)
     }
 
     // MARK: - Aggregate Status Helpers for UI Banner

@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import SwiftUI
+import os
 
 // MARK: - Remote Workspace Sync Engine & Local Mirror Manager
 
@@ -8,6 +9,7 @@ public struct PendingRemoteWrite: Codable, Equatable, Sendable {
     public let mountID: UUID
     public let relativePath: String
     public let localFileURL: URL
+    public let content: String
     public let queuedAt: Date
     public let revision: UInt64
 
@@ -15,15 +17,23 @@ public struct PendingRemoteWrite: Codable, Equatable, Sendable {
         mountID: UUID,
         relativePath: String,
         localFileURL: URL,
+        content: String,
         queuedAt: Date,
         revision: UInt64 = 0
     ) {
         self.mountID = mountID
         self.relativePath = relativePath
-        self.localFileURL = localFileURL
+        self.localFileURL = localFileURL.standardizedFileURL
+        self.content = content
         self.queuedAt = queuedAt
         self.revision = revision
     }
+}
+
+struct PendingWriteJournal: Codable, Equatable, Sendable {
+    var version: Int = 1
+    var lastIssuedRevision: UInt64
+    var entries: [PendingRemoteWrite]
 }
 
 @MainActor
@@ -52,6 +62,7 @@ public final class RemoteWorkspaceManager: ObservableObject {
     }
 
     public let mirrorRootURL: URL
+    public let legacyMirrorRootURL: URL?
     public var transport: RemoteFileTransport
 
     /// Tracks the last-known remote SHA-256 hash per mirrored local file URL so we can distinguish
@@ -73,9 +84,14 @@ public final class RemoteWorkspaceManager: ObservableObject {
     public var directoryProbeLifetimeSeconds: TimeInterval = 60
     /// File types and folders that each folder mount hides. Persisted.
     @Published public internal(set) var sidebarFilters: [UUID: SidebarRootFilter] = [:]
-    nonisolated(unsafe) var inFlightMountSyncs: [UUID: (token: UUID, task: Task<Bool, Never>)] = [:]
-    nonisolated(unsafe) var retryTasks: [UUID: Task<Void, Never>] = [:]
-    nonisolated(unsafe) var pollingTask: Task<Void, Never>?
+
+    struct SyncTaskState: Sendable {
+        var inFlightMountSyncs: [UUID: (token: UUID, task: Task<Bool, Never>)] = [:]
+        var retryTasks: [UUID: Task<Void, Never>] = [:]
+        var pollingTask: Task<Void, Never>?
+    }
+
+    private let syncTaskState = OSAllocatedUnfairLock(initialState: SyncTaskState())
 
     let mountsDefaultsKey: String
     public let userDefaults: UserDefaults
@@ -88,12 +104,56 @@ public final class RemoteWorkspaceManager: ObservableObject {
         set { retryBackoffBaseSeconds = newValue }
     }
 
+    /// On-disk JSON journal persisting `pendingWriteQueue` and `nextPendingWriteRevision` inside `mirrorRootURL`.
+    public var pendingWritesJournalURL: URL {
+        mirrorRootURL.appendingPathComponent("pending_writes.json", isDirectory: false)
+    }
+
+    /// Resolves the durable Application Support mirror root directory for `identity`.
+    public nonisolated static func defaultMirrorRootURL(
+        in applicationSupport: URL? = nil,
+        identity: FolioAppIdentity = .current
+    ) -> URL {
+        let baseSupport =
+            applicationSupport
+            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return identity.remoteWorkspacesDirectory(in: baseSupport)
+    }
+
+    /// Resolves the legacy `~/Library/Caches` mirror root directory used by older builds.
+    public nonisolated static func legacyCachesMirrorRootURL(
+        in caches: URL? = nil,
+        identity: FolioAppIdentity = .current
+    ) -> URL {
+        let baseCaches =
+            caches
+            ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return identity.remoteMirrorRootURL(in: baseCaches)
+    }
+
+    private nonisolated static func isolatedTemporaryMirrorRootURL(
+        for userDefaults: UserDefaults,
+        mountsDefaultsKey: String
+    ) -> URL {
+        let key = mountsDefaultsKey + ".IsolatedMirrorRootPath"
+        if let existingPath = userDefaults.string(forKey: key), !existingPath.isEmpty {
+            return URL(fileURLWithPath: existingPath, isDirectory: true)
+        }
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolioIsolatedRemoteWorkspaces-\(UUID().uuidString)", isDirectory: true)
+        userDefaults.set(tempDir.path, forKey: key)
+        return tempDir
+    }
+
     public init(
         transport: RemoteFileTransport = SSHRemoteTransport(),
         mirrorRootURL: URL? = nil,
         mirrorBaseDirectory: URL? = nil,
         userDefaults: UserDefaults = .standard,
-        mountsDefaultsKey: String = "Folio.RemoteMounts.v1"
+        mountsDefaultsKey: String = "Folio.RemoteMounts.v1",
+        legacyMirrorRootURL: URL? = nil
     ) {
         self.transport = transport
         self.userDefaults = userDefaults
@@ -101,11 +161,16 @@ public final class RemoteWorkspaceManager: ObservableObject {
 
         if let customRoot = mirrorBaseDirectory ?? mirrorRootURL {
             self.mirrorRootURL = customRoot
+            self.legacyMirrorRootURL = legacyMirrorRootURL
+        } else if userDefaults === UserDefaults.standard {
+            self.mirrorRootURL = Self.defaultMirrorRootURL(identity: .current)
+            self.legacyMirrorRootURL = legacyMirrorRootURL ?? Self.legacyCachesMirrorRootURL(identity: .current)
         } else {
-            let cachesDir =
-                FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-                ?? FileManager.default.temporaryDirectory
-            self.mirrorRootURL = FolioAppIdentity.current.remoteMirrorRootURL(in: cachesDir)
+            self.mirrorRootURL = Self.isolatedTemporaryMirrorRootURL(
+                for: userDefaults,
+                mountsDefaultsKey: mountsDefaultsKey
+            )
+            self.legacyMirrorRootURL = legacyMirrorRootURL
         }
 
         try? FileManager.default.createDirectory(at: self.mirrorRootURL, withIntermediateDirectories: true)
@@ -114,6 +179,13 @@ public final class RemoteWorkspaceManager: ObservableObject {
             let decoded = try? JSONDecoder().decode([RemoteMountSpec].self, from: savedData)
         {
             self.mounts = decoded
+            if let legacyRoot = self.legacyMirrorRootURL {
+                Self.migrateLegacyCachesMirrorsIfNeeded(
+                    from: legacyRoot,
+                    to: self.mirrorRootURL,
+                    for: decoded
+                )
+            }
             if let filterData = userDefaults.data(forKey: sidebarFiltersDefaultsKey),
                 let filters = try? JSONDecoder().decode([UUID: SidebarRootFilter].self, from: filterData)
             {
@@ -128,16 +200,262 @@ public final class RemoteWorkspaceManager: ObservableObject {
                 self.connectionStates[mount.id] = .syncing(detail: "Connecting to \(mount.host)…")
             }
         }
+
+        loadPendingWriteJournal()
     }
 
     deinit {
-        pollingTask?.cancel()
-        for (_, entry) in inFlightMountSyncs {
+        let snapshot = syncTaskState.withLock { state -> SyncTaskState in
+            let current = state
+            state = SyncTaskState()
+            return current
+        }
+        snapshot.pollingTask?.cancel()
+        for (_, entry) in snapshot.inFlightMountSyncs {
             entry.task.cancel()
         }
-        for (_, task) in retryTasks {
+        for (_, task) in snapshot.retryTasks {
             task.cancel()
         }
+    }
+
+    // MARK: - Concurrency-Safe Task Handle Management
+
+    func replacePollingTask(with newTask: Task<Void, Never>?) {
+        let previous = syncTaskState.withLock { state -> Task<Void, Never>? in
+            let old = state.pollingTask
+            state.pollingTask = newTask
+            return old
+        }
+        previous?.cancel()
+    }
+
+    func cancelAndRemoveRetryTask(for mountID: UUID) {
+        let previous = syncTaskState.withLock { $0.retryTasks.removeValue(forKey: mountID) }
+        previous?.cancel()
+    }
+
+    func replaceRetryTask(for mountID: UUID, with newTask: Task<Void, Never>) {
+        let previous = syncTaskState.withLock { state -> Task<Void, Never>? in
+            let old = state.retryTasks[mountID]
+            state.retryTasks[mountID] = newTask
+            return old
+        }
+        previous?.cancel()
+    }
+
+    func existingInFlightMountSyncTask(for mountID: UUID) -> Task<Bool, Never>? {
+        syncTaskState.withLock { $0.inFlightMountSyncs[mountID]?.task }
+    }
+
+    func setInFlightMountSync(for mountID: UUID, token: UUID, task: Task<Bool, Never>) {
+        syncTaskState.withLock { state in
+            state.inFlightMountSyncs[mountID] = (token, task)
+        }
+    }
+
+    func clearInFlightMountSync(for mountID: UUID, matchingToken token: UUID) {
+        syncTaskState.withLock { state in
+            if state.inFlightMountSyncs[mountID]?.token == token {
+                state.inFlightMountSyncs.removeValue(forKey: mountID)
+            }
+        }
+    }
+
+    func cancelAndRemoveInFlightMountSync(for mountID: UUID) {
+        let entry = syncTaskState.withLock { $0.inFlightMountSyncs.removeValue(forKey: mountID) }
+        entry?.task.cancel()
+    }
+
+    // MARK: - Legacy Caches Mirror Migration
+
+    public nonisolated static func migrateLegacyCachesMirrorsIfNeeded(
+        from legacyRootURL: URL,
+        to destinationRootURL: URL,
+        for mounts: [RemoteMountSpec],
+        fileManager: FileManager = .default
+    ) {
+        let legacyStd = legacyRootURL.standardizedFileURL
+        let destStd = destinationRootURL.standardizedFileURL
+        guard legacyStd != destStd, fileManager.fileExists(atPath: legacyStd.path) else { return }
+
+        try? fileManager.createDirectory(at: destStd, withIntermediateDirectories: true)
+
+        for mount in mounts {
+            let legacyMountDir = legacyStd.appendingPathComponent(mount.id.uuidString, isDirectory: true)
+            guard fileManager.fileExists(atPath: legacyMountDir.path) else { continue }
+
+            let destMountDir = destStd.appendingPathComponent(mount.id.uuidString, isDirectory: true)
+            if !fileManager.fileExists(atPath: destMountDir.path) {
+                do {
+                    try fileManager.moveItem(at: legacyMountDir, to: destMountDir)
+                    continue
+                } catch {
+                    try? fileManager.createDirectory(at: destMountDir, withIntermediateDirectories: true)
+                }
+            }
+            mergeDirectoryContents(from: legacyMountDir, into: destMountDir, fileManager: fileManager)
+            try? fileManager.removeItem(at: legacyMountDir)
+        }
+
+        let legacyJournal = legacyStd.appendingPathComponent("pending_writes.json", isDirectory: false)
+        let destJournal = destStd.appendingPathComponent("pending_writes.json", isDirectory: false)
+        if fileManager.fileExists(atPath: legacyJournal.path), !fileManager.fileExists(atPath: destJournal.path) {
+            try? fileManager.moveItem(at: legacyJournal, to: destJournal)
+        }
+
+        if let remaining = try? fileManager.contentsOfDirectory(atPath: legacyStd.path), remaining.isEmpty {
+            try? fileManager.removeItem(at: legacyStd)
+        }
+    }
+
+    private nonisolated static func mergeDirectoryContents(
+        from sourceDir: URL,
+        into destinationDir: URL,
+        fileManager: FileManager
+    ) {
+        guard
+            let children = try? fileManager.contentsOfDirectory(
+                at: sourceDir,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: []
+            )
+        else {
+            return
+        }
+        try? fileManager.createDirectory(at: destinationDir, withIntermediateDirectories: true)
+        for child in children {
+            let destChild = destinationDir.appendingPathComponent(child.lastPathComponent)
+            let isDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            if isDir {
+                if !fileManager.fileExists(atPath: destChild.path) {
+                    if (try? fileManager.moveItem(at: child, to: destChild)) != nil {
+                        continue
+                    }
+                }
+                mergeDirectoryContents(from: child, into: destChild, fileManager: fileManager)
+                try? fileManager.removeItem(at: child)
+            } else if !fileManager.fileExists(atPath: destChild.path) {
+                if (try? fileManager.moveItem(at: child, to: destChild)) == nil {
+                    try? fileManager.copyItem(at: child, to: destChild)
+                    try? fileManager.removeItem(at: child)
+                }
+            }
+        }
+    }
+
+    // MARK: - Pending Write Journal Persistence
+
+    func persistPendingWriteJournal() {
+        let journal = PendingWriteJournal(
+            lastIssuedRevision: nextPendingWriteRevision,
+            entries: pendingWriteQueue
+        )
+        guard let encoded = try? JSONEncoder().encode(journal) else { return }
+        let journalURL = pendingWritesJournalURL
+        try? FileManager.default.createDirectory(
+            at: journalURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try? encoded.write(to: journalURL, options: .atomic)
+    }
+
+    private func loadPendingWriteJournal() {
+        guard let data = try? Data(contentsOf: pendingWritesJournalURL),
+            let journal = try? JSONDecoder().decode(PendingWriteJournal.self, from: data)
+        else {
+            return
+        }
+        let maxEntryRevision = journal.entries.map(\.revision).max() ?? 0
+        nextPendingWriteRevision = max(journal.lastIssuedRevision, maxEntryRevision)
+
+        var restoredByURL: [URL: PendingRemoteWrite] = [:]
+        var needsRewrite = false
+        for entry in journal.entries.sorted(by: { $0.revision < $1.revision }) {
+            let resolvedURL: URL
+            if let mount = mounts.first(where: { $0.id == entry.mountID }) {
+                resolvedURL =
+                    entry.relativePath.isEmpty
+                    ? entry.localFileURL.standardizedFileURL
+                    : localFileURL(for: entry.relativePath, in: mount)
+            } else {
+                resolvedURL = entry.localFileURL.standardizedFileURL
+            }
+            if resolvedURL != entry.localFileURL {
+                needsRewrite = true
+            }
+            let normalizedEntry = PendingRemoteWrite(
+                mountID: entry.mountID,
+                relativePath: entry.relativePath,
+                localFileURL: resolvedURL,
+                content: entry.content,
+                queuedAt: entry.queuedAt,
+                revision: entry.revision
+            )
+            if let existing = restoredByURL[resolvedURL], existing.revision >= normalizedEntry.revision {
+                needsRewrite = true
+                continue
+            }
+            if restoredByURL[resolvedURL] != nil {
+                needsRewrite = true
+            }
+            restoredByURL[resolvedURL] = normalizedEntry
+        }
+
+        let restoredEntries = restoredByURL.values.sorted { $0.revision < $1.revision }
+        pendingWriteQueue = restoredEntries
+        for entry in restoredEntries {
+            latestWriteRevisions[entry.localFileURL] = max(
+                latestWriteRevisions[entry.localFileURL] ?? 0,
+                entry.revision
+            )
+            fileSyncStatuses[entry.localFileURL] = .pendingUpload
+            if mounts.contains(where: { $0.id == entry.mountID }) {
+                try? FileManager.default.createDirectory(
+                    at: entry.localFileURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                if (try? String(contentsOf: entry.localFileURL, encoding: .utf8)) != entry.content {
+                    try? entry.content.write(to: entry.localFileURL, atomically: true, encoding: .utf8)
+                }
+            }
+        }
+        if needsRewrite {
+            persistPendingWriteJournal()
+        }
+    }
+
+    /// Removes queued pending writes for `url` (up to `maxRevision` when provided, or all revisions when `nil`)
+    /// and updates the persisted pending-write journal on disk.
+    public func removePendingWrites(forLocalURL url: URL, upToRevision maxRevision: UInt64? = nil) {
+        let stdURL = url.standardizedFileURL
+        let previousCount = pendingWriteQueue.count
+        if let maxRevision {
+            pendingWriteQueue.removeAll { $0.localFileURL == stdURL && $0.revision <= maxRevision }
+        } else {
+            pendingWriteQueue.removeAll { $0.localFileURL == stdURL }
+        }
+        if maxRevision == nil, !pendingWriteQueue.contains(where: { $0.localFileURL == stdURL }) {
+            if case .pendingUpload = fileSyncStatuses[stdURL] {
+                fileSyncStatuses.removeValue(forKey: stdURL)
+            }
+        }
+        if pendingWriteQueue.count != previousCount {
+            persistPendingWriteJournal()
+        }
+    }
+
+    /// Removes all queued pending writes belonging to `mountID` and updates the persisted journal on disk.
+    public func removePendingWrites(forMountID mountID: UUID) {
+        let removedURLs = pendingWriteQueue.filter { $0.mountID == mountID }.map(\.localFileURL)
+        guard !removedURLs.isEmpty else { return }
+        pendingWriteQueue.removeAll { $0.mountID == mountID }
+        for url in removedURLs {
+            latestWriteRevisions.removeValue(forKey: url)
+            fileSyncStatuses.removeValue(forKey: url)
+            lastSyncedContentHashes.removeValue(forKey: url)
+        }
+        persistPendingWriteJournal()
     }
 
     // MARK: - Mirror URL Resolution
@@ -163,15 +481,38 @@ public final class RemoteWorkspaceManager: ObservableObject {
     public func resolveMount(for url: URL) -> (mount: RemoteMountSpec, relativePath: String)? {
         let stdPath = url.standardizedFileURL.path
         for mount in mounts {
-            let rootPath = localMirrorDirectory(for: mount).standardizedFileURL.path
-            if stdPath == rootPath {
-                return (mount, "")
-            }
-            let prefix = rootPath.hasSuffix("/") ? rootPath : (rootPath + "/")
-            if stdPath.hasPrefix(prefix) {
-                let rel = String(stdPath.dropFirst(prefix.count))
+            if let rel = Self.relativePath(
+                forStandardizedPath: stdPath,
+                underRootPath: localMirrorDirectory(for: mount).standardizedFileURL.path
+            ) {
                 return (mount, rel)
             }
+            if let legacyRoot = legacyMirrorRootURL {
+                let legacyMountPath =
+                    legacyRoot
+                    .appendingPathComponent(mount.id.uuidString, isDirectory: true)
+                    .standardizedFileURL.path
+                if let rel = Self.relativePath(
+                    forStandardizedPath: stdPath,
+                    underRootPath: legacyMountPath
+                ) {
+                    return (mount, rel)
+                }
+            }
+        }
+        return nil
+    }
+
+    private nonisolated static func relativePath(
+        forStandardizedPath stdPath: String,
+        underRootPath rootPath: String
+    ) -> String? {
+        if stdPath == rootPath {
+            return ""
+        }
+        let prefix = rootPath.hasSuffix("/") ? rootPath : (rootPath + "/")
+        if stdPath.hasPrefix(prefix) {
+            return String(stdPath.dropFirst(prefix.count))
         }
         return nil
     }
@@ -227,10 +568,8 @@ public final class RemoteWorkspaceManager: ObservableObject {
     }
 
     public func removeMount(id: UUID) {
-        inFlightMountSyncs[id]?.task.cancel()
-        inFlightMountSyncs.removeValue(forKey: id)
-        retryTasks[id]?.cancel()
-        retryTasks.removeValue(forKey: id)
+        cancelAndRemoveInFlightMountSync(for: id)
+        cancelAndRemoveRetryTask(for: id)
         retryCounts.removeValue(forKey: id)
         connectionStates.removeValue(forKey: id)
         loadedRemoteDirectories.removeValue(forKey: id)
@@ -238,7 +577,7 @@ public final class RemoteWorkspaceManager: ObservableObject {
         persistLoadedDirectories()
         sidebarFilters.removeValue(forKey: id)
         persistSidebarFilters()
-        pendingWriteQueue.removeAll(where: { $0.mountID == id })
+        removePendingWrites(forMountID: id)
 
         if let mount = mounts.first(where: { $0.id == id }) {
             let dir = localMirrorDirectory(for: mount)
