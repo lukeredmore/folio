@@ -1,6 +1,7 @@
 import AppKit
 import CoreText
 import Foundation
+import os
 
 /// Sanitizes fonts whose OpenType `GDEF` (`GlyphClassDef`) table misclassifies standalone spacing
 /// characters (such as ASCII backtick `U+0060`) as Class 3 (`Mark`). CoreText zeroes the advance
@@ -22,8 +23,7 @@ package enum FontGDEFSanitizer {
         let unsanitizedPrototype: NSFont
     }
 
-    private static let cacheLock = NSLock()
-    nonisolated(unsafe) private static var cache: [String: CachedEntry] = [:]
+    private static let cache = OSAllocatedUnfairLock<[String: CachedEntry]>(uncheckedState: [:])
 
     /// Returns a sanitized copy of `font` with any misclassified spacing glyphs moved from GDEF
     /// Class 3 (`Mark`) to Class 1 (`Base`), or `font` unchanged when no fix is needed.
@@ -31,9 +31,7 @@ package enum FontGDEFSanitizer {
         let ctFont = font as CTFont
         let key = cacheKey(for: font, ctFont: ctFont)
 
-        cacheLock.lock()
-        let cached = cache[key]
-        cacheLock.unlock()
+        let cached = cache.withLockUnchecked { $0[key] }
 
         if let cached {
             guard let desc = cached.sanitizedDescriptor else {
@@ -48,9 +46,7 @@ package enum FontGDEFSanitizer {
             unsanitizedPrototype: font
         )
 
-        cacheLock.lock()
-        cache[key] = entry
-        cacheLock.unlock()
+        cache.withLockUnchecked { $0[key] = entry }
 
         guard let sanitizedDescriptor else {
             return font
@@ -76,9 +72,7 @@ package enum FontGDEFSanitizer {
 
     private static func unsanitizedFont(matching font: NSFont) -> NSFont {
         let key = cacheKey(for: font, ctFont: font as CTFont)
-        cacheLock.lock()
-        let entry = cache[key]
-        cacheLock.unlock()
+        let entry = cache.withLockUnchecked { $0[key] }
 
         guard let entry, entry.sanitizedDescriptor != nil else {
             return font

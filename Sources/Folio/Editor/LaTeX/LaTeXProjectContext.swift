@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// The project files one open LaTeX document uses, read from disk ahead of styling. The restyle
 /// path only reads a snapshot; it never touches the file system.
@@ -64,17 +65,18 @@ package enum LaTeXProjectContext {
     static let limits = LaTeXProjectLimits()
     private static let maxStoredSnapshots = 32
 
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var snapshots: [Key: LaTeXProjectSnapshot] = [:]
-    nonisolated(unsafe) private static var nextVersion: UInt64 = 1
-    nonisolated(unsafe) private static var queuedSignatures: [Key: LaTeXProjectSignature] = [:]
-    nonisolated(unsafe) private static var refreshingKeys: Set<Key> = []
+    private struct State: Sendable {
+        var snapshots: [Key: LaTeXProjectSnapshot] = [:]
+        var nextVersion: UInt64 = 1
+        var queuedSignatures: [Key: LaTeXProjectSignature] = [:]
+        var refreshingKeys: Set<Key> = []
+    }
+
+    private static let state = OSAllocatedUnfairLock(initialState: State())
     private static let queue = DispatchQueue(label: "app.folio.latex-project", qos: .utility)
 
     static func snapshot(for key: Key) -> LaTeXProjectSnapshot? {
-        lock.lock()
-        defer { lock.unlock() }
-        return snapshots[key]
+        state.withLock { $0.snapshots[key] }
     }
 
     /// Resolves the project on the calling thread and stores the result. The version only
@@ -86,28 +88,31 @@ package enum LaTeXProjectContext {
         fileSystem: LaTeXProjectFileSystem = .live,
         limits: LaTeXProjectLimits = LaTeXProjectContext.limits
     ) -> LaTeXProjectSnapshot {
-        var resolved = resolve(key, signature: signature, fileSystem: fileSystem, limits: limits)
-        lock.lock()
-        defer { lock.unlock() }
-        if let previous = snapshots[key], previous.hasSameContent(as: resolved) {
-            resolved.version = previous.version
-        } else {
-            resolved.version = nextVersion
-            nextVersion += 1
+        let resolvedBase = resolve(key, signature: signature, fileSystem: fileSystem, limits: limits)
+        return state.withLock { state in
+            var resolved = resolvedBase
+            if let previous = state.snapshots[key], previous.hasSameContent(as: resolved) {
+                resolved.version = previous.version
+            } else {
+                resolved.version = state.nextVersion
+                state.nextVersion += 1
+            }
+            if state.snapshots[key] == nil && state.snapshots.count >= maxStoredSnapshots,
+                let evicted = state.snapshots.min(by: { $0.value.version < $1.value.version })
+            {
+                state.snapshots.removeValue(forKey: evicted.key)
+            }
+            state.snapshots[key] = resolved
+            return resolved
         }
-        if snapshots[key] == nil && snapshots.count >= maxStoredSnapshots, let evicted = snapshots.min(by: { $0.value.version < $1.value.version }) {
-            snapshots.removeValue(forKey: evicted.key)
-        }
-        snapshots[key] = resolved
-        return resolved
     }
 
     /// Queues a background refresh. Requests for the same key coalesce to the latest signature.
     static func scheduleRefresh(_ key: Key, signature: LaTeXProjectSignature) {
-        lock.lock()
-        queuedSignatures[key] = signature
-        let start = refreshingKeys.insert(key).inserted
-        lock.unlock()
+        let start = state.withLock { state in
+            state.queuedSignatures[key] = signature
+            return state.refreshingKeys.insert(key).inserted
+        }
         guard start else { return }
         queue.async { drainRefreshes(for: key) }
     }
@@ -116,37 +121,39 @@ package enum LaTeXProjectContext {
     /// its master chain, any direct or transitive `\input` file, or `.bib` files).
     package static func scheduleRefresh(forFile fileURL: URL) {
         let standardized = fileURL.standardizedFileURL
-        lock.lock()
-        let matches = snapshots.filter { entry in
-            entry.value.dependsOnFile(at: standardized, ownerURL: entry.key.fileURL)
+        let matches: [(Key, LaTeXProjectSignature)] = state.withLock { state in
+            state.snapshots.compactMap { entry in
+                entry.value.dependsOnFile(at: standardized, ownerURL: entry.key.fileURL)
+                    ? (entry.key, entry.value.signature)
+                    : nil
+            }
         }
-        lock.unlock()
-        for (key, snapshot) in matches {
-            scheduleRefresh(key, signature: snapshot.signature)
+        for (key, signature) in matches {
+            scheduleRefresh(key, signature: signature)
         }
     }
 
     /// Forgets every snapshot and cached file fact. For tests.
     static func removeAll() {
-        lock.lock()
-        snapshots.removeAll()
-        queuedSignatures.removeAll()
-        lock.unlock()
+        state.withLock { state in
+            state.snapshots.removeAll()
+            state.queuedSignatures.removeAll()
+        }
         factsCache.removeAll()
         LaTeXDocumentIndexer.invalidateCache()
     }
 
     private static func drainRefreshes(for key: Key) {
         while true {
-            lock.lock()
-            guard let signature = queuedSignatures.removeValue(forKey: key) else {
-                refreshingKeys.remove(key)
-                lock.unlock()
-                return
+            let nextWork: (signature: LaTeXProjectSignature, beforeVersion: UInt64?)? = state.withLock { state in
+                guard let signature = state.queuedSignatures.removeValue(forKey: key) else {
+                    state.refreshingKeys.remove(key)
+                    return nil
+                }
+                return (signature, state.snapshots[key]?.version)
             }
-            let before = snapshots[key]?.version
-            lock.unlock()
-            if refresh(key, signature: signature).version != before {
+            guard let nextWork else { return }
+            if refresh(key, signature: nextWork.signature).version != nextWork.beforeVersion {
                 DispatchQueue.main.async {
                     NotificationCenter.default.post(name: didUpdateNotification, object: nil)
                 }

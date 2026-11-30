@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 extension LaTeXDocumentIndexer {
     private struct CacheKey: Equatable {
@@ -14,17 +15,20 @@ extension LaTeXDocumentIndexer {
         let sourceCodeMode: Bool
     }
 
-    private static let cacheLock = NSLock()
-    nonisolated(unsafe) private static var lastKey: CacheKey?
-    nonisolated(unsafe) private static var lastIndex = LaTeXDocumentIndex()
-    nonisolated(unsafe) private static var lastMacros: [String: LaTeXMacroDefinition] = [:]
-    nonisolated(unsafe) private static var preambleCheckpoints: [PreambleCacheKey: PreambleScanCheckpoint] = [:]
+    private struct CacheState {
+        var lastKey: CacheKey?
+        var lastIndex = LaTeXDocumentIndex()
+        var lastMacros: [String: LaTeXMacroDefinition] = [:]
+        var preambleCheckpoints: [PreambleCacheKey: PreambleScanCheckpoint] = [:]
+    }
+
+    private static let cacheState = OSAllocatedUnfairLock(uncheckedState: CacheState())
 
     static func invalidateCache() {
-        cacheLock.lock()
-        lastKey = nil
-        preambleCheckpoints.removeAll()
-        cacheLock.unlock()
+        cacheState.withLockUnchecked { state in
+            state.lastKey = nil
+            state.preambleCheckpoints.removeAll()
+        }
     }
 
     /// The document index and every macro the document can use. Macros come, in falling
@@ -47,14 +51,17 @@ extension LaTeXDocumentIndexer {
         var project = stored ?? .empty
         let key = CacheKey(string: string, project: projectKey, projectVersion: project.version, sourceCodeMode: sourceCodeMode)
         var preambleKey = PreambleCacheKey(project: projectKey, projectVersion: project.version, sourceCodeMode: sourceCodeMode)
-        cacheLock.lock()
-        if lastKey == key {
-            let cached = (lastIndex, lastMacros)
-            cacheLock.unlock()
+        let lookup: (hit: (LaTeXDocumentIndex, [String: LaTeXMacroDefinition])?, checkpoint: PreambleScanCheckpoint?) =
+            cacheState.withLockUnchecked { state in
+                if state.lastKey == key {
+                    return ((state.lastIndex, state.lastMacros), nil)
+                }
+                return (nil, state.preambleCheckpoints[preambleKey])
+            }
+        if let cached = lookup.hit {
             return cached
         }
-        let existingCheckpoint = preambleCheckpoints[preambleKey]
-        cacheLock.unlock()
+        let existingCheckpoint = lookup.checkpoint
 
         var built = buildIndexWithCheckpoint(
             string: string,
@@ -104,17 +111,23 @@ extension LaTeXDocumentIndexer {
         }
         docIndex.documentMacros = docMacros
 
-        cacheLock.lock()
-        lastKey = CacheKey(string: string, project: projectKey, projectVersion: project.version, sourceCodeMode: sourceCodeMode)
-        lastIndex = docIndex
-        lastMacros = docMacros
-        if let cp = built.checkpoint {
-            if preambleCheckpoints.count >= 8 && preambleCheckpoints[preambleKey] == nil {
-                preambleCheckpoints.removeAll(keepingCapacity: true)
+        let updatedKey = CacheKey(
+            string: string,
+            project: projectKey,
+            projectVersion: project.version,
+            sourceCodeMode: sourceCodeMode
+        )
+        cacheState.withLockUnchecked { state in
+            state.lastKey = updatedKey
+            state.lastIndex = docIndex
+            state.lastMacros = docMacros
+            if let cp = built.checkpoint {
+                if state.preambleCheckpoints.count >= 8 && state.preambleCheckpoints[preambleKey] == nil {
+                    state.preambleCheckpoints.removeAll(keepingCapacity: true)
+                }
+                state.preambleCheckpoints[preambleKey] = cp
             }
-            preambleCheckpoints[preambleKey] = cp
         }
-        cacheLock.unlock()
         return (docIndex, docMacros)
     }
 }

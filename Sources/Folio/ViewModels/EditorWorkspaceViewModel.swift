@@ -3,6 +3,7 @@ import Combine
 @_exported import FolioEditor
 @_exported import FolioModels
 import Foundation
+import os
 import SwiftUI
 
 @MainActor
@@ -111,7 +112,18 @@ public final class EditorWorkspaceViewModel: ObservableObject, HybridMarkdownWor
     var perfCounters = WorkspacePerfCounters()
     var pendingRemoteUploads: [URL: String] = [:]
     var remoteUploadsInFlight: Set<URL> = []
-    nonisolated(unsafe) var terminationObserver: NSObjectProtocol?
+
+    private struct CleanupHandles {
+        var terminationObserver: NSObjectProtocol?
+        var externalHighlightClearTask: Task<Void, Never>?
+    }
+
+    private let cleanupHandles = OSAllocatedUnfairLock(uncheckedState: CleanupHandles())
+
+    var terminationObserver: NSObjectProtocol? {
+        get { cleanupHandles.withLockUnchecked { $0.terminationObserver } }
+        set { cleanupHandles.withLockUnchecked { $0.terminationObserver = newValue } }
+    }
 
     // MARK: - Editor Modes, Theme & Typography
     var isSyncingThemeTypography: Bool = false
@@ -446,7 +458,10 @@ public final class EditorWorkspaceViewModel: ObservableObject, HybridMarkdownWor
     var parentDirWatchDescriptor: Int32 { workspaceFileWatcher.parentDirectoryDescriptor }
     var watchedFileInode: UInt64 { workspaceFileWatcher.watchedFileInode }
     var folderWatchEntries: Set<String> { workspaceFileWatcher.watchedDirectoryKeys }
-    nonisolated(unsafe) var externalHighlightClearTask: Task<Void, Never>?
+    var externalHighlightClearTask: Task<Void, Never>? {
+        get { cleanupHandles.withLockUnchecked { $0.externalHighlightClearTask } }
+        set { cleanupHandles.withLockUnchecked { $0.externalHighlightClearTask = newValue } }
+    }
 
     public convenience init(
         remoteWorkspaceManager: RemoteWorkspaceManager? = nil,
@@ -487,8 +502,15 @@ public final class EditorWorkspaceViewModel: ObservableObject, HybridMarkdownWor
     }
 
     deinit {
-        if let terminationObserver { NotificationCenter.default.removeObserver(terminationObserver) }
-        externalHighlightClearTask?.cancel()
+        let (observer, clearTask) = cleanupHandles.withLockUnchecked { state -> (NSObjectProtocol?, Task<Void, Never>?) in
+            let obs = state.terminationObserver
+            let task = state.externalHighlightClearTask
+            state.terminationObserver = nil
+            state.externalHighlightClearTask = nil
+            return (obs, task)
+        }
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        clearTask?.cancel()
         workspaceFileWatcher.stopAll()
     }
 }

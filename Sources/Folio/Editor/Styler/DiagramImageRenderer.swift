@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 
 /// Renders Mermaid and SVG fence blocks on a background worker so styling and drawing never
 /// block the main thread on diagram layout. Results, including failures, are cached by source.
@@ -185,8 +186,9 @@ public final class DiagramImageRenderer: @unchecked Sendable {
         let scaled: NSImage
     }
 
-    private static let scaledCacheLock = NSLock()
-    nonisolated(unsafe) private static var scaledCache: [ScaledBitmapKey: ScaledBitmapEntry] = [:]
+    private static let scaledCache = OSAllocatedUnfairLock<[ScaledBitmapKey: ScaledBitmapEntry]>(
+        uncheckedState: [:]
+    )
 
     /// Draws `image` into `rawRect` using a device-pixel-exact pre-scaled bitmap cache so repeated
     /// frames during scrolling, typing, cursor moves, and split-view resizing perform a 1:1 aligned blit.
@@ -209,21 +211,22 @@ public final class DiagramImageRenderer: @unchecked Sendable {
         }
 
         let key = ScaledBitmapKey(imageID: ObjectIdentifier(image), pixelWidth: pixelW, pixelHeight: pixelH)
-        scaledCacheLock.lock()
-        if let entry = scaledCache[key], entry.source === image {
-            scaledCacheLock.unlock()
-            entry.scaled.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: fraction, respectFlipped: true, hints: nil)
+        let cachedScaled: NSImage? = scaledCache.withLockUnchecked { cache in
+            guard let entry = cache[key], entry.source === image else { return nil }
+            return entry.scaled
+        }
+        if let cachedScaled {
+            cachedScaled.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: fraction, respectFlipped: true, hints: nil)
             return
         }
-        scaledCacheLock.unlock()
 
         let scaled = rasterizeImage(image, targetLogicalSize: drawRect.size, pixelWidth: pixelW, pixelHeight: pixelH)
-        scaledCacheLock.lock()
-        if scaledCache.count >= 128 {
-            scaledCache.removeAll(keepingCapacity: true)
+        scaledCache.withLockUnchecked { cache in
+            if cache.count >= 128 {
+                cache.removeAll(keepingCapacity: true)
+            }
+            cache[key] = ScaledBitmapEntry(source: image, scaled: scaled)
         }
-        scaledCache[key] = ScaledBitmapEntry(source: image, scaled: scaled)
-        scaledCacheLock.unlock()
         scaled.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: fraction, respectFlipped: true, hints: nil)
     }
 

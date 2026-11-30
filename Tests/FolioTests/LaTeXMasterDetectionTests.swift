@@ -1,3 +1,5 @@
+import AppKit
+import os
 import XCTest
 @testable import FolioEditor
 @testable import FolioEditorTestSupport
@@ -228,17 +230,20 @@ final class LaTeXMasterDetectionTests: XCTestCase {
         XCTAssertEqual(initialChild.inheritedMacros["\\Ver"]?.replacement, "v1")
 
         let macrosUpdated = expectation(description: "didUpdateNotification after macros.tex change")
-        nonisolated(unsafe) var fulfilledMacros = false
+        let fulfilledMacros = OSAllocatedUnfairLock(initialState: false)
         let token1 = NotificationCenter.default.addObserver(
             forName: LaTeXProjectContext.didUpdateNotification,
             object: nil,
             queue: .main
         ) { _ in
-            if !fulfilledMacros,
-                LaTeXProjectContext.snapshot(for: childKey)?.inheritedMacros["\\Ver"]?.replacement == "v2",
-                LaTeXProjectContext.snapshot(for: mainKey)?.inputMacros["macros"]?["\\Ver"]?.replacement == "v2"
+            if LaTeXProjectContext.snapshot(for: childKey)?.inheritedMacros["\\Ver"]?.replacement == "v2",
+                LaTeXProjectContext.snapshot(for: mainKey)?.inputMacros["macros"]?["\\Ver"]?.replacement == "v2",
+                fulfilledMacros.withLock({ state -> Bool in
+                    guard !state else { return false }
+                    state = true
+                    return true
+                })
             {
-                fulfilledMacros = true
                 macrosUpdated.fulfill()
             }
         }
@@ -252,14 +257,19 @@ final class LaTeXMasterDetectionTests: XCTestCase {
         XCTAssertEqual(LaTeXProjectContext.snapshot(for: mainKey)?.inputMacros["macros"]?["\\Ver"]?.replacement, "v2")
 
         let bibUpdated = expectation(description: "didUpdateNotification after refs.bib change")
-        nonisolated(unsafe) var fulfilledBib = false
+        let fulfilledBib = OSAllocatedUnfairLock(initialState: false)
         let token2 = NotificationCenter.default.addObserver(
             forName: LaTeXProjectContext.didUpdateNotification,
             object: nil,
             queue: .main
         ) { _ in
-            if !fulfilledBib, LaTeXProjectContext.snapshot(for: mainKey)?.bibEntries["k2"] != nil {
-                fulfilledBib = true
+            if LaTeXProjectContext.snapshot(for: mainKey)?.bibEntries["k2"] != nil,
+                fulfilledBib.withLock({ state -> Bool in
+                    guard !state else { return false }
+                    state = true
+                    return true
+                })
+            {
                 bibUpdated.fulfill()
             }
         }
@@ -313,5 +323,107 @@ final class LaTeXMasterDetectionTests: XCTestCase {
         XCTAssertEqual(incremental.index.labels, cold.index.labels)
         XCTAssertEqual(incremental.index.macroCount, cold.index.macroCount)
         XCTAssertEqual(incremental.index.packageNames, cold.index.packageNames)
+    }
+
+    func testConcurrentCacheAccessAcrossFontMathAndDiagramRenderers() async throws {
+        defer { LaTeXMathRenderer.setDocumentMacros([:]) }
+
+        let svgSource = ##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="24"><rect width="32" height="24" fill="#336699"/></svg>"##
+        let sharedBitmap = try XCTUnwrap(
+            svgSource.data(using: .utf8).flatMap { NSImage(data: $0) }.map { DiagramImageRenderer.rasterizeVectorImage($0) }
+        )
+        let renderer = DiagramImageRenderer { key in
+            guard let data = key.source.data(using: .utf8), let img = NSImage(data: data) else { return nil }
+            return DiagramImageRenderer.rasterizeVectorImage(img)
+        }
+
+        try await withThrowingTaskGroup(of: Int.self) { group in
+            for workerID in 0..<12 {
+                group.addTask {
+                    var completedOps = 0
+                    let fontNames = ["Georgia", "Times New Roman", "Menlo", "Helvetica Neue"]
+                    let expressions = [
+                        #"\frac{\alpha_i + \beta_i}{\sqrt{1 + x^2}}"#,
+                        #"\boxed{E = mc^2} + \sum_{k=1}^{n} k^2"#,
+                        #"\DeclareMathOperator{\workerop}{wop} \workerop_{n \to \infty} f(x)"#,
+                        "\\begin{aligned}\na &= b + c \\\\\nd &= e + f\n\\end{aligned}"
+                    ]
+
+                    guard
+                        let canvas = NSBitmapImageRep(
+                            bitmapDataPlanes: nil,
+                            pixelsWide: 96,
+                            pixelsHigh: 64,
+                            bitsPerSample: 8,
+                            samplesPerPixel: 4,
+                            hasAlpha: true,
+                            isPlanar: false,
+                            colorSpaceName: .deviceRGB,
+                            bytesPerRow: 0,
+                            bitsPerPixel: 0
+                        )
+                    else {
+                        return 0
+                    }
+
+                    for step in 0..<16 {
+                        let size = CGFloat(12 + ((workerID + step) % 8))
+                        let fontName = fontNames[(workerID + step) % fontNames.count]
+                        let baseFont = NSFont(name: fontName, size: size) ?? NSFont.systemFont(ofSize: size)
+                        let sanitized = FontGDEFSanitizer.sanitize(baseFont)
+                        let bold = FontGDEFSanitizer.convert(sanitized, toHaveTrait: .boldFontMask)
+                        let unbold = FontGDEFSanitizer.convert(bold, toNotHaveTrait: .boldFontMask)
+                        if unbold.pointSize > 0 {
+                            completedOps += 1
+                        }
+
+                        if step % 4 == 0 {
+                            let macroDef = LaTeXMacroDefinition(
+                                name: "\\Macro\(workerID % 3)",
+                                argCount: 1,
+                                defaultFirstArg: nil,
+                                replacement: "\\mathbf{#1}"
+                            )
+                            LaTeXMathRenderer.setDocumentMacros([macroDef.name: macroDef])
+                        }
+
+                        let expr = expressions[(workerID + step) % expressions.count]
+                        let display = LaTeXMathRenderer.layoutDisplayMath(expr, baseFontSize: size)
+                        let inline = LaTeXMathRenderer.layoutLatex(expr, baseFontSize: size, isDisplayStyle: false)
+                        if display.box.totalHeight > 0 && inline.totalHeight > 0 {
+                            completedOps += 1
+                        }
+
+                        let key = DiagramImageRenderer.Key(kind: .svg, source: svgSource)
+                        _ = renderer.image(for: key, prioritize: step.isMultiple(of: 2))
+
+                        NSGraphicsContext.saveGraphicsState()
+                        if let ctx = NSGraphicsContext(bitmapImageRep: canvas) {
+                            NSGraphicsContext.current = ctx
+                            let drawW = CGFloat(16 + ((workerID * 11 + step) % 48))
+                            let drawH = CGFloat(12 + ((workerID + step * 3) % 12))
+                            DiagramImageRenderer.drawCached(
+                                sharedBitmap,
+                                in: NSRect(x: 0, y: 0, width: drawW, height: drawH),
+                                fraction: 1.0
+                            )
+                            display.box.drawBox(4, 32, .black)
+                        }
+                        NSGraphicsContext.restoreGraphicsState()
+                        completedOps += 1
+                    }
+                    return completedOps
+                }
+            }
+
+            var totalOps = 0
+            for try await workerCount in group {
+                XCTAssertGreaterThan(workerCount, 0)
+                totalOps += workerCount
+            }
+            XCTAssertEqual(totalOps, 12 * 16 * 3)
+        }
+
+        XCTAssertTrue(renderer.waitUntilIdle(timeout: 5.0))
     }
 }

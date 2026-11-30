@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Modification date and size of a file, used to decide whether cached facts are still valid.
 struct LaTeXFileStamp: Hashable, Sendable {
@@ -40,20 +41,15 @@ struct LaTeXProjectFileSystem: Sendable {
         }
     )
 
-    private static let operationLock = NSLock()
-    nonisolated(unsafe) private static var operations = 0
+    private static let operations = OSAllocatedUnfairLock(initialState: 0)
 
     /// Live file-system operations since launch, on any thread.
     static var liveOperationCount: Int {
-        operationLock.lock()
-        defer { operationLock.unlock() }
-        return operations
+        operations.withLock { $0 }
     }
 
     private static func recordOperation() {
-        operationLock.lock()
-        operations += 1
-        operationLock.unlock()
+        operations.withLock { $0 += 1 }
         EditorPerfScope.recorder?.increment(.latexFileOperation)
     }
 }

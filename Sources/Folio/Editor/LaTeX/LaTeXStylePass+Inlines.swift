@@ -1,10 +1,17 @@
 import AppKit
 import FolioEngineFFI
 import Foundation
+import os
 
 extension LaTeXStylePass {
 
-    nonisolated(unsafe) private static let tinyAtomicFont = NSFont.monospacedSystemFont(ofSize: 0.01, weight: .regular)
+    private static let tinyAtomicFontStorage = OSAllocatedUnfairLock<NSFont>(
+        uncheckedState: NSFont.monospacedSystemFont(ofSize: 0.01, weight: .regular)
+    )
+
+    private static var tinyAtomicFont: NSFont {
+        tinyAtomicFontStorage.withLockUnchecked { $0 }
+    }
 
     private static let sizeScaleMap: [String: CGFloat] = [
         "Huge": 1.65, "huge": 1.48, "LARGE": 1.38, "Large": 1.28, "large": 1.14,
