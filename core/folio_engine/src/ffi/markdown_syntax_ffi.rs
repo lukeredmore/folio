@@ -40,7 +40,6 @@ pub const OT_MD_BLOCK_FLAG_IS_CHECKED: u32 = 1 << 5;
 pub const OT_MD_BLOCK_FLAG_STAR_BULLET: u32 = 1 << 6;
 pub const OT_MD_BLOCK_FLAG_HAS_LIST_CONTAINER: u32 = 1 << 7;
 pub const OT_MD_BLOCK_FLAG_IN_BLOCKQUOTE: u32 = 1 << 8;
-pub const OT_MD_BLOCK_FLAG_TENTATIVE_SINGLE_ROW: u32 = 1 << 9;
 pub const OT_MD_BLOCK_FLAG_HTML_BLOCK_FALLBACK: u32 = 1 << 10;
 
 pub const OT_MD_SUBLINE_SETEXT_TITLE: u16 = 1;
@@ -738,11 +737,8 @@ fn pack_block(markdown: &str, idx: &LineIndex, blk: &SyntaxBlock, bufs: &mut Fla
             bufs.blocks.push(rec);
         }
         SyntaxBlockKind::Table {
-            is_tentative_single_row,
-            alignments,
-            rows,
-            ..
-        } => pack_table_block(idx, blk, *is_tentative_single_row, alignments, rows, bufs),
+            alignments, rows, ..
+        } => pack_table_block(idx, blk, alignments, rows, bufs),
         SyntaxBlockKind::Paragraph { lines, .. } => pack_paragraph_lines(idx, blk, lines, bufs),
     }
 }
@@ -1093,16 +1089,12 @@ fn pack_paragraph_lines(
 fn pack_table_block(
     idx: &LineIndex,
     blk: &SyntaxBlock,
-    is_tentative: bool,
     alignments: &[crate::markdown::TableColumnAlignment],
     rows: &[SyntaxTableRow],
     bufs: &mut FlatBuffers,
 ) {
     let mut rec = OTMarkdownBlockRecord::blank(OT_MD_SYNTAX_TABLE, blk.start_line, blk.end_line);
     rec.flags = base_block_flags(blk);
-    if is_tentative {
-        rec.flags |= OT_MD_BLOCK_FLAG_TENTATIVE_SINGLE_ROW;
-    }
     let max_cols = rows
         .iter()
         .map(|r| r.cells.len())

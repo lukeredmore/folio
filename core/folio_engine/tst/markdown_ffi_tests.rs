@@ -8,15 +8,16 @@ use folio_engine::ffi::markdown_syntax_ffi::{
     OTMarkdownTableRow, OTMarkdownWhitespaceSpan, OTStringSlice, OTUtf16Range,
     OT_MD_BLOCK_FLAG_HAS_CLOSING_DELIM, OT_MD_BLOCK_FLAG_HAS_LIST_CONTAINER,
     OT_MD_BLOCK_FLAG_HTML_BLOCK_FALLBACK, OT_MD_BLOCK_FLAG_IS_ORDERED,
-    OT_MD_BLOCK_FLAG_RENDERS_IN_WEBVIEW, OT_MD_BLOCK_FLAG_TENTATIVE_SINGLE_ROW, OT_MD_HTML_TAG_KBD,
-    OT_MD_INL_CODE, OT_MD_INL_FLAG_HTML_BLOCK_FALLBACK, OT_MD_INL_FLAG_IN_TABLE_CELL,
+    OT_MD_BLOCK_FLAG_RENDERS_IN_WEBVIEW, OT_MD_HTML_TAG_KBD, OT_MD_INL_CODE,
+    OT_MD_INL_FLAG_HTML_BLOCK_FALLBACK, OT_MD_INL_FLAG_IN_TABLE_CELL,
     OT_MD_INL_FLAG_IS_ANCHOR_IMAGE, OT_MD_INL_FLAG_IS_VIDEO, OT_MD_INL_FLAG_MULTILINE_SOFT_JOINED,
     OT_MD_INL_FLAG_SPACE_STRIPPED, OT_MD_INL_HTML_MEDIA, OT_MD_INL_HTML_PAIRED,
-    OT_MD_INL_HTML_SUBTYPE_MASK, OT_MD_INL_IMAGE, OT_MD_INL_LINK, OT_MD_LINE_FLAG_OVER_MAX_LEN,
-    OT_MD_SYNTAX_ATX_HEADING, OT_MD_SYNTAX_BLOCKQUOTE_LINE, OT_MD_SYNTAX_FENCED_CODE,
-    OT_MD_SYNTAX_HTML_BLOCK, OT_MD_SYNTAX_LINK_REF_DEF, OT_MD_SYNTAX_LIST_ITEM_LINE,
-    OT_MD_SYNTAX_PARAGRAPH_LINE, OT_MD_SYNTAX_TABLE, OT_MD_WS_INACTIVE_COLLAPSE,
-    OT_MD_WS_JOINED_CONTINUATION_EDGE, OT_MD_WS_SOFT_LINE_BREAK, OT_UTF16_LOC_NONE,
+    OT_MD_INL_HTML_SUBTYPE_MASK, OT_MD_INL_IMAGE, OT_MD_INL_LINK, OT_MD_INL_MATH,
+    OT_MD_LINE_FLAG_OVER_MAX_LEN, OT_MD_SYNTAX_ATX_HEADING, OT_MD_SYNTAX_BLOCKQUOTE_LINE,
+    OT_MD_SYNTAX_FENCED_CODE, OT_MD_SYNTAX_HTML_BLOCK, OT_MD_SYNTAX_LINK_REF_DEF,
+    OT_MD_SYNTAX_LIST_ITEM_LINE, OT_MD_SYNTAX_PARAGRAPH_LINE, OT_MD_SYNTAX_TABLE,
+    OT_MD_SYNTAX_THEMATIC_BREAK, OT_MD_WS_INACTIVE_COLLAPSE, OT_MD_WS_JOINED_CONTINUATION_EDGE,
+    OT_MD_WS_SOFT_LINE_BREAK, OT_UTF16_LOC_NONE,
 };
 use folio_engine::ffi::{
     ot_engine_free_markdown_syntax, ot_engine_has_markdown_block_context_syntax,
@@ -446,18 +447,25 @@ fn test_ffi_blockquote_heading_refdef_and_tables() {
         .iter()
         .filter(|b| b.kind == OT_MD_SYNTAX_TABLE)
         .collect();
-    assert_eq!(tables.len(), 2);
+    assert_eq!(
+        tables.len(),
+        1,
+        "separator-less single-row '| tentative' must stay a normal paragraph per GFM"
+    );
     assert_eq!(syn.str_slice(tables[0].primary_text), "lr");
     let rows = syn.table_rows();
     assert_eq!(slice_utf16(md, rows[2].closing_pipe_range), "   ");
-    assert_ne!(tables[1].flags & OT_MD_BLOCK_FLAG_TENTATIVE_SINGLE_ROW, 0);
+    assert!(syn
+        .blocks()
+        .iter()
+        .any(|b| b.kind == OT_MD_SYNTAX_PARAGRAPH_LINE && b.start_line == 9));
     let cell_bold = syn
         .inlines()
         .iter()
         .find(|i| i.start_line == 7)
         .expect("expected bold in table cell");
     assert_ne!(cell_bold.flags & OT_MD_INL_FLAG_IN_TABLE_CELL, 0);
-    assert_eq!(syn.table_cells().len(), 7);
+    assert_eq!(syn.table_cells().len(), 6);
 }
 
 #[test]
@@ -545,4 +553,42 @@ fn test_ffi_has_markdown_block_context_syntax() {
     assert!(!check("line 1\n---", true));
     assert!(!check("plain prose with `code`, $x + y$, and a < b", true));
     assert!(!check("`|` ---", false));
+}
+
+#[test]
+fn test_ffi_currency_dollars_link_ref_thematic_break_and_pre_block_bounds() {
+    let md = concat!(
+        "Costs $5 and $10 today, but $E = mc^2$ renders.\n\n",
+        "[ref]: https://example.com/path \"Link Title\"\n",
+        "---\n\n",
+        "<pre>\n",
+        "$ du -sh ~/workplace\n",
+        "</pre>\n",
+    );
+    let syn = OwnedSyntax::parse(md, false, 20_000);
+
+    let math_spans: Vec<_> = syn
+        .inlines()
+        .iter()
+        .filter(|i| i.kind == OT_MD_INL_MATH)
+        .map(|i| syn.str_slice(i.primary_str).to_string())
+        .collect();
+    assert_eq!(math_spans, vec!["E = mc^2"]);
+
+    assert!(syn
+        .blocks()
+        .iter()
+        .any(|b| b.kind == OT_MD_SYNTAX_LINK_REF_DEF && b.start_line == 3));
+    assert!(syn
+        .blocks()
+        .iter()
+        .any(|b| b.kind == OT_MD_SYNTAX_THEMATIC_BREAK && b.start_line == 4));
+
+    let pre_blk = syn
+        .blocks()
+        .iter()
+        .find(|b| b.kind == OT_MD_SYNTAX_HTML_BLOCK)
+        .expect("expected HTML_BLOCK for <pre>");
+    assert_eq!((pre_blk.start_line, pre_blk.end_line), (6, 8));
+    assert_ne!(pre_blk.flags & OT_MD_BLOCK_FLAG_RENDERS_IN_WEBVIEW, 0);
 }

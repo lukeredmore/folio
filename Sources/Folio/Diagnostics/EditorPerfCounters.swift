@@ -10,7 +10,7 @@ package struct EditorPerfCounters: Equatable, Sendable {
     /// Sum over restyle passes of the characters whose attributes the pass edited, as reported
     /// by `NSTextStorage.editedRange` when the pass ends its editing session.
     package var charactersRestyled = 0
-    /// Markdown AST parses (`ot_engine_parse_markdown_ast`) while this editor was in scope.
+    /// Markdown syntax parses (`ot_engine_parse_markdown_syntax`) while this editor was in scope.
     package var parseCount = 0
     /// Calls to `HybridMarkdownTextView.draw(_:)`.
     package var drawCount = 0

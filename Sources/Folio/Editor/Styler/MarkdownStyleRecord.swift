@@ -8,7 +8,7 @@ package struct MarkdownStyleRecord {
     package let text: NSString
     package let parameters: MarkdownStyleParameters
     package let selectedRange: NSRange
-    let ast: MarkdownStyleAST
+    let syntax: MarkdownParsedDocument
     let documentMacros: [String: LaTeXMacroDefinition]
     let hasMacroKeywords: Bool
     let macrosBalancedAtCheckpoints: Bool

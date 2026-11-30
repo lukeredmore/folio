@@ -2,27 +2,6 @@ import AppKit
 import FolioEngineFFI
 import Foundation
 
-public struct CmarkAstBlock: Equatable, Sendable {
-    public let kind: UInt32
-    public let startLine: Int
-    public let startColumn: Int
-    public let endLine: Int
-    public let endColumn: Int
-    public let level: Int
-    public let flags: UInt32
-    public let info: String
-}
-
-public struct CmarkAstInline: Equatable, Sendable {
-    public let kind: UInt32
-    public let startLine: Int
-    public let startColumn: Int
-    public let endLine: Int
-    public let endColumn: Int
-    public let url: String
-    public let literal: String
-}
-
 public enum TableColumnAlignment: Equatable {
     case left
     case center
@@ -141,62 +120,421 @@ public struct MarkdownDocumentAnalysis {
     public let decorations: [LineDecoration]
 }
 
+enum MarkdownSyntaxFFI {
+    static let utf16LocNone: UInt32 = .max
+
+    static let lineFlagIsBlank: UInt32 = 1 << 0
+    static let lineFlagOverMaxLen: UInt32 = 1 << 1
+    static let lineFlagInIndentedCode: UInt32 = 1 << 2
+    static let lineFlagHasCodeIndent: UInt32 = 1 << 3
+
+    static let blockAtxHeading: UInt32 = 1
+    static let blockSetextHeading: UInt32 = 2
+    static let blockFencedCode: UInt32 = 3
+    static let blockIndentedCode: UInt32 = 4
+    static let blockDisplayMath: UInt32 = 5
+    static let blockRawSvg: UInt32 = 6
+    static let blockHtml: UInt32 = 7
+    static let blockThematicBreak: UInt32 = 8
+    static let blockBlockquoteLine: UInt32 = 9
+    static let blockListItemLine: UInt32 = 10
+    static let blockLinkRefDef: UInt32 = 11
+    static let blockParagraphLine: UInt32 = 12
+    static let blockTable: UInt32 = 13
+
+    static let blockFlagHasClosingDelim: UInt32 = 1 << 0
+    static let blockFlagIsSingleLine: UInt32 = 1 << 1
+    static let blockFlagRendersInWebView: UInt32 = 1 << 2
+    static let blockFlagIsOrdered: UInt32 = 1 << 3
+    static let blockFlagIsTask: UInt32 = 1 << 4
+    static let blockFlagIsChecked: UInt32 = 1 << 5
+    static let blockFlagStarBullet: UInt32 = 1 << 6
+    static let blockFlagHasListContainer: UInt32 = 1 << 7
+    static let blockFlagInBlockquote: UInt32 = 1 << 8
+    static let blockFlagHtmlBlockFallback: UInt32 = 1 << 10
+
+    static let sublineSetextTitle: UInt16 = 1
+    static let sublineFenceOpen: UInt16 = 2
+    static let sublineFenceBody: UInt16 = 3
+    static let sublineFenceClose: UInt16 = 4
+    static let sublineIndentedCode: UInt16 = 5
+    static let sublineMathSingle: UInt16 = 6
+    static let sublineMathOpen: UInt16 = 7
+    static let sublineMathBody: UInt16 = 8
+    static let sublineMathClose: UInt16 = 9
+    static let sublineSvgLine: UInt16 = 10
+    static let sublineHtmlLine: UInt16 = 11
+
+    static let tableRowFlagHeader: UInt32 = 1 << 0
+    static let tableRowFlagSeparator: UInt32 = 1 << 1
+
+    static let inlineCode: UInt32 = 1
+    static let inlineMath: UInt32 = 2
+    static let inlineEscape: UInt32 = 3
+    static let inlineLink: UInt32 = 4
+    static let inlineImage: UInt32 = 5
+    static let inlineAngleAutolink: UInt32 = 6
+    static let inlineBareAutolink: UInt32 = 7
+    static let inlineHtmlBr: UInt32 = 8
+    static let inlineHtmlMedia: UInt32 = 9
+    static let inlineHtmlPaired: UInt32 = 10
+    static let inlineHtmlDetails: UInt32 = 11
+    static let inlineEmph: UInt32 = 12
+    static let inlineStrong: UInt32 = 13
+    static let inlineStrongEmph: UInt32 = 14
+    static let inlineStrikethrough: UInt32 = 15
+    static let inlineHighlight: UInt32 = 16
+    static let inlineHtmlSvg: UInt32 = 17
+
+    static let htmlSubtypeMask: UInt32 = 0xFF
+    static let htmlTagKbd: UInt32 = 1
+    static let htmlTagUnderline: UInt32 = 2
+    static let htmlTagStrikethrough: UInt32 = 3
+    static let htmlTagMark: UInt32 = 4
+    static let htmlTagSuperscript: UInt32 = 5
+    static let htmlTagSubscript: UInt32 = 6
+    static let htmlTagBold: UInt32 = 7
+    static let htmlTagItalic: UInt32 = 8
+    static let htmlTagCode: UInt32 = 9
+    static let htmlTagDetails: UInt32 = 10
+    static let htmlTagSummary: UInt32 = 11
+    static let htmlTagSpan: UInt32 = 12
+
+    static let inlineFlagIsVideo: UInt32 = 1 << 8
+    static let inlineFlagIsReference: UInt32 = 1 << 9
+    static let inlineFlagIsAnchorImage: UInt32 = 1 << 10
+    static let inlineFlagSpaceStripped: UInt32 = 1 << 11
+    static let inlineFlagInTableCell: UInt32 = 1 << 12
+    static let inlineFlagMultilineSoftJoined: UInt32 = 1 << 13
+    static let inlineFlagHtmlBlockFallback: UInt32 = 1 << 14
+
+    static let wsSoftLineBreak: UInt32 = 1
+    static let wsJoinedContinuationEdge: UInt32 = 2
+    static let wsInactiveCollapse: UInt32 = 3
+    static let wsHardLineBreak: UInt32 = 4
+    static let wsFlagHtmlBlockFallback: UInt32 = 1 << 0
+}
+
+/// ARC-managed wrapper over `OTMarkdownSyntaxResult` flat UTF-16 buffers produced by `folio_engine`.
+final class MarkdownParsedDocument: @unchecked Sendable {
+    let pointer: UnsafeMutablePointer<OTMarkdownSyntaxResult>?
+
+    private init(pointer: UnsafeMutablePointer<OTMarkdownSyntaxResult>?) {
+        self.pointer = pointer
+    }
+
+    deinit {
+        if let pointer {
+            ot_engine_free_markdown_syntax(pointer)
+        }
+    }
+
+    static func parse(
+        _ markdown: String,
+        sourceCodeMode: Bool = false,
+        maxStyledLineLength: Int = MarkdownLiveStyler.maxStyledLineLength
+    ) -> MarkdownParsedDocument {
+        EditorPerfScope.recorder?.increment(.parse)
+        let span = EditorPerfPhase.parse.begin()
+        defer { span.end() }
+        let ptr = markdown.withCString { cStr in
+            ot_engine_parse_markdown_syntax(cStr, sourceCodeMode, UInt32(max(0, maxStyledLineLength)))
+        }
+        return MarkdownParsedDocument(pointer: ptr)
+    }
+
+    static func hasBlockContextSyntax(_ slice: String, startsDocument: Bool) -> Bool {
+        slice.withCString { cStr in
+            ot_engine_has_markdown_block_context_syntax(cStr, startsDocument)
+        }
+    }
+
+    static func nsRange(_ range: OTUtf16Range) -> NSRange? {
+        guard range.loc != MarkdownSyntaxFFI.utf16LocNone else { return nil }
+        return NSRange(location: Int(range.loc), length: Int(range.len))
+    }
+
+    var lineCount: Int {
+        pointer?.pointee.line_count ?? 0
+    }
+
+    var lines: UnsafeBufferPointer<OTMarkdownLineRecord> {
+        guard let pointer, let base = pointer.pointee.lines, pointer.pointee.line_count > 0 else {
+            return UnsafeBufferPointer(start: nil, count: 0)
+        }
+        return UnsafeBufferPointer(start: base, count: pointer.pointee.line_count)
+    }
+
+    var checkpointsBuffer: UnsafeBufferPointer<OTMarkdownCheckpoint> {
+        guard let pointer, let base = pointer.pointee.checkpoints, pointer.pointee.checkpoint_count > 0 else {
+            return UnsafeBufferPointer(start: nil, count: 0)
+        }
+        return UnsafeBufferPointer(start: base, count: pointer.pointee.checkpoint_count)
+    }
+
+    var paragraphs: UnsafeBufferPointer<OTMarkdownParagraphSpan> {
+        guard let pointer, let base = pointer.pointee.paragraphs, pointer.pointee.paragraph_count > 0 else {
+            return UnsafeBufferPointer(start: nil, count: 0)
+        }
+        return UnsafeBufferPointer(start: base, count: pointer.pointee.paragraph_count)
+    }
+
+    var blocks: UnsafeBufferPointer<OTMarkdownBlockRecord> {
+        guard let pointer, let base = pointer.pointee.blocks, pointer.pointee.block_count > 0 else {
+            return UnsafeBufferPointer(start: nil, count: 0)
+        }
+        return UnsafeBufferPointer(start: base, count: pointer.pointee.block_count)
+    }
+
+    var subLines: UnsafeBufferPointer<OTMarkdownSubLine> {
+        guard let pointer, let base = pointer.pointee.sub_lines, pointer.pointee.sub_line_count > 0 else {
+            return UnsafeBufferPointer(start: nil, count: 0)
+        }
+        return UnsafeBufferPointer(start: base, count: pointer.pointee.sub_line_count)
+    }
+
+    var tableRows: UnsafeBufferPointer<OTMarkdownTableRow> {
+        guard let pointer, let base = pointer.pointee.table_rows, pointer.pointee.table_row_count > 0 else {
+            return UnsafeBufferPointer(start: nil, count: 0)
+        }
+        return UnsafeBufferPointer(start: base, count: pointer.pointee.table_row_count)
+    }
+
+    var tableCells: UnsafeBufferPointer<OTMarkdownTableCell> {
+        guard let pointer, let base = pointer.pointee.table_cells, pointer.pointee.table_cell_count > 0 else {
+            return UnsafeBufferPointer(start: nil, count: 0)
+        }
+        return UnsafeBufferPointer(start: base, count: pointer.pointee.table_cell_count)
+    }
+
+    var inlines: UnsafeBufferPointer<OTMarkdownInlineRecord> {
+        guard let pointer, let base = pointer.pointee.inlines, pointer.pointee.inline_count > 0 else {
+            return UnsafeBufferPointer(start: nil, count: 0)
+        }
+        return UnsafeBufferPointer(start: base, count: pointer.pointee.inline_count)
+    }
+
+    var whitespace: UnsafeBufferPointer<OTMarkdownWhitespaceSpan> {
+        guard let pointer, let base = pointer.pointee.whitespace, pointer.pointee.whitespace_count > 0 else {
+            return UnsafeBufferPointer(start: nil, count: 0)
+        }
+        return UnsafeBufferPointer(start: base, count: pointer.pointee.whitespace_count)
+    }
+
+    func line(_ oneBasedLine: Int) -> OTMarkdownLineRecord? {
+        let buf = lines
+        guard oneBasedLine >= 1, oneBasedLine <= buf.count else { return nil }
+        return buf[oneBasedLine - 1]
+    }
+
+    func string(_ slice: OTStringSlice) -> String {
+        guard slice.len > 0, let pointer, let arena = pointer.pointee.string_arena else {
+            return ""
+        }
+        let start = Int(slice.offset)
+        let length = Int(slice.len)
+        guard start >= 0, start + length <= pointer.pointee.string_arena_len else {
+            return ""
+        }
+        let rawPtr = UnsafeRawPointer(arena).advanced(by: start).assumingMemoryBound(to: UInt8.self)
+        return String(decoding: UnsafeBufferPointer(start: rawPtr, count: length), as: UTF8.self)
+    }
+
+    func subLinesSlice(first: UInt32, count: UInt32) -> UnsafeBufferPointer<OTMarkdownSubLine> {
+        let buf = subLines
+        let start = Int(first)
+        let len = Int(count)
+        guard len > 0, start >= 0, start + len <= buf.count, let base = buf.baseAddress else {
+            return UnsafeBufferPointer(start: nil, count: 0)
+        }
+        return UnsafeBufferPointer(start: base.advanced(by: start), count: len)
+    }
+
+    func tableRowsSlice(first: UInt32, count: UInt32) -> UnsafeBufferPointer<OTMarkdownTableRow> {
+        let buf = tableRows
+        let start = Int(first)
+        let len = Int(count)
+        guard len > 0, start >= 0, start + len <= buf.count, let base = buf.baseAddress else {
+            return UnsafeBufferPointer(start: nil, count: 0)
+        }
+        return UnsafeBufferPointer(start: base.advanced(by: start), count: len)
+    }
+
+    func tableCellsSlice(first: UInt32, count: UInt32) -> UnsafeBufferPointer<OTMarkdownTableCell> {
+        let buf = tableCells
+        let start = Int(first)
+        let len = Int(count)
+        guard len > 0, start >= 0, start + len <= buf.count, let base = buf.baseAddress else {
+            return UnsafeBufferPointer(start: nil, count: 0)
+        }
+        return UnsafeBufferPointer(start: base.advanced(by: start), count: len)
+    }
+
+    func forEachBlock(in window: ClosedRange<Int>, _ body: (OTMarkdownBlockRecord) -> Void) {
+        let buf = blocks
+        guard !buf.isEmpty, window.lowerBound <= window.upperBound else { return }
+        let minLine = UInt32(max(1, window.lowerBound))
+        let maxLine = UInt32(max(1, window.upperBound))
+        var low = 0
+        var high = buf.count
+        while low < high {
+            let mid = (low + high) >> 1
+            if buf[mid].prefix_max_end_line < minLine {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        var idx = low
+        while idx < buf.count && buf[idx].start_line <= maxLine {
+            let record = buf[idx]
+            if record.end_line >= minLine {
+                body(record)
+            }
+            idx += 1
+        }
+    }
+
+    func forEachInline(in window: ClosedRange<Int>, _ body: (OTMarkdownInlineRecord) -> Void) {
+        let buf = inlines
+        guard !buf.isEmpty, window.lowerBound <= window.upperBound else { return }
+        let minLine = UInt32(max(1, window.lowerBound))
+        let maxLine = UInt32(max(1, window.upperBound))
+        var low = 0
+        var high = buf.count
+        while low < high {
+            let mid = (low + high) >> 1
+            if buf[mid].prefix_max_end_line < minLine {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        var idx = low
+        while idx < buf.count && buf[idx].start_line <= maxLine {
+            let record = buf[idx]
+            if record.end_line >= minLine {
+                body(record)
+            }
+            idx += 1
+        }
+    }
+
+    func forEachWhitespace(in window: ClosedRange<Int>, _ body: (OTMarkdownWhitespaceSpan) -> Void) {
+        let buf = whitespace
+        guard !buf.isEmpty, window.lowerBound <= window.upperBound else { return }
+        let minLine = UInt32(max(1, window.lowerBound))
+        let maxLine = UInt32(max(1, window.upperBound))
+        var low = 0
+        var high = buf.count
+        while low < high {
+            let mid = (low + high) >> 1
+            if buf[mid].line_number < minLine {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        var idx = low
+        while idx < buf.count && buf[idx].line_number <= maxLine {
+            body(buf[idx])
+            idx += 1
+        }
+    }
+
+    func checkpoints(in window: ClosedRange<Int>? = nil) -> [MarkdownStyleCheckpoint] {
+        let buf = checkpointsBuffer
+        guard !buf.isEmpty else { return [] }
+        guard let window else {
+            var all: [MarkdownStyleCheckpoint] = []
+            all.reserveCapacity(buf.count)
+            for cp in buf {
+                if let range = Self.nsRange(cp.line_range) {
+                    all.append(MarkdownStyleCheckpoint(lineRange: range, lineNumber: Int(cp.line_number)))
+                }
+            }
+            return all
+        }
+        guard window.lowerBound <= window.upperBound else { return [] }
+        let minLine = UInt32(max(1, window.lowerBound))
+        let maxLine = UInt32(max(1, window.upperBound))
+        var low = 0
+        var high = buf.count
+        while low < high {
+            let mid = (low + high) >> 1
+            if buf[mid].line_number < minLine {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        var sliced: [MarkdownStyleCheckpoint] = []
+        var idx = low
+        while idx < buf.count && buf[idx].line_number <= maxLine {
+            let cp = buf[idx]
+            if let range = Self.nsRange(cp.line_range) {
+                sliced.append(MarkdownStyleCheckpoint(lineRange: range, lineNumber: Int(cp.line_number)))
+            }
+            idx += 1
+        }
+        return sliced
+    }
+
+    func hasCheckpoint(atLine lineNumber: Int, location: Int) -> Bool {
+        let buf = checkpointsBuffer
+        guard !buf.isEmpty, lineNumber >= 1 else { return false }
+        let target = UInt32(lineNumber)
+        var low = 0
+        var high = buf.count
+        while low < high {
+            let mid = (low + high) >> 1
+            if buf[mid].line_number < target {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        guard low < buf.count, buf[low].line_number == target else { return false }
+        return Int(buf[low].line_range.loc) == location
+    }
+
+    func matchesOutsideRegions(newSyntax: MarkdownParsedDocument, plan: MarkdownRestylePlan) -> Bool {
+        guard let oldPtr = pointer, let newPtr = newSyntax.pointer else { return false }
+        let cRegions = plan.regions.map { region in
+            OTMarkdownLineRegion(
+                old_start_line: UInt32(max(1, region.oldStartLine)),
+                old_end_line: region.oldEndLine.map { UInt32(max(1, $0)) } ?? MarkdownSyntaxFFI.utf16LocNone,
+                new_start_line: UInt32(max(1, region.newStartLine)),
+                new_end_line: region.newEndLine.map { UInt32(max(1, $0)) } ?? MarkdownSyntaxFFI.utf16LocNone
+            )
+        }
+        let shift = plan.shift
+        let utf16Delta = Int32(clamping: shift?.delta ?? 0)
+        let lineDelta = Int32(clamping: shift?.lineDelta ?? 0)
+        let oldBoundaryUTF16 = UInt32(max(0, shift?.oldBoundary ?? 0))
+        let oldBoundaryLine = UInt32(max(0, shift?.oldBoundaryLine ?? 0))
+        return cRegions.withUnsafeBufferPointer { regBuf in
+            ot_engine_markdown_matches_outside_regions(
+                oldPtr,
+                newPtr,
+                regBuf.baseAddress,
+                regBuf.count,
+                utf16Delta,
+                lineDelta,
+                oldBoundaryUTF16,
+                oldBoundaryLine
+            )
+        }
+    }
+}
+
 extension MarkdownLiveStyler {
-    struct DeferredInlineStyle {
-        let line: Int
-        let range: NSRange
-        let baseFont: NSFont
-        let isActive: Bool
-        let dimFactor: CGFloat
-    }
-
-    enum ProseLineKind: Equatable {
-        case paragraph
-        case listItem
-        case blockquote(nestLevel: Int)
-    }
-
-    typealias LineRecord = (
-        lineRange: NSRange,
-        contentRange: NSRange,
-        lineText: String,
-        isActive: Bool,
-        dimFactor: CGFloat
-    )
-
-    struct ParsedTableCell {
-        let leadingDelimiterRange: NSRange // pipe (if any) + leading spaces before cell content
-        let contentRange: NSRange // trimmed cell text
-        let trailingSpacesRange: NSRange // trailing spaces before the next pipe
-    }
-
-    struct ParsedTableRow {
-        let cells: [ParsedTableCell]
-        let closingPipeRange: NSRange
-    }
-
     /// Container context of a fenced code block nested in a list item.
     struct CodeFenceContainer {
         /// Leading spaces of the opening fence; stripped from each delimiter and body line.
         var strippedSpaces = 0
         /// Text indent (points) of the enclosing list item.
         var indent: CGFloat = 0
-    }
-
-    struct ScannedInlineCodeSpan {
-        let fullRange: NSRange
-        let openRange: NSRange
-        let innerRange: NSRange
-        let closeRange: NSRange
-    }
-
-    struct ScannedMarkdownLink {
-        let isImage: Bool
-        let fullRange: NSRange
-        let openSyntaxRange: NSRange // `[` or `![`
-        let labelRange: NSRange // `label`
-        let trailingSyntaxRange: NSRange // `](url)`
-        let url: String
     }
 
     struct LanguageSyntaxProfile: @unchecked Sendable {
@@ -249,62 +587,6 @@ extension MarkdownLiveStyler {
             guard let validPtr = htmlPtr else { return "" }
             defer { ot_engine_free_string(validPtr) }
             return String(cString: validPtr)
-        }
-    }
-
-    /// Parses Markdown into a CommonMark 0.31.2 + GFM 0.29.0 AST via `cmark-gfm` in `folio_engine`.
-    public static func parseSpecAST(_ markdown: String) -> (blocks: [CmarkAstBlock], inlines: [CmarkAstInline]) {
-        EditorPerfScope.recorder?.increment(.parse)
-        let span = EditorPerfPhase.parse.begin()
-        defer { span.end() }
-        return markdown.withCString { mdPtr in
-            guard let resPtr = ot_engine_parse_markdown_ast(mdPtr) else {
-                return ([], [])
-            }
-            defer { ot_engine_free_markdown_ast(resPtr) }
-            let res = resPtr.pointee
-
-            var blocks: [CmarkAstBlock] = []
-            if res.block_count > 0, let blocksBase = res.blocks {
-                blocks.reserveCapacity(res.block_count)
-                for i in 0..<res.block_count {
-                    let b = blocksBase[i]
-                    let info = b.info != nil ? String(cString: b.info) : ""
-                    blocks.append(
-                        CmarkAstBlock(
-                            kind: b.kind,
-                            startLine: Int(b.start_line),
-                            startColumn: Int(b.start_column),
-                            endLine: Int(b.end_line),
-                            endColumn: Int(b.end_column),
-                            level: Int(b.level),
-                            flags: b.flags,
-                            info: info
-                        ))
-                }
-            }
-
-            var inlines: [CmarkAstInline] = []
-            if res.inline_count > 0, let inlinesBase = res.inlines {
-                inlines.reserveCapacity(res.inline_count)
-                for i in 0..<res.inline_count {
-                    let inl = inlinesBase[i]
-                    let url = inl.url != nil ? String(cString: inl.url) : ""
-                    let literal = inl.literal != nil ? String(cString: inl.literal) : ""
-                    inlines.append(
-                        CmarkAstInline(
-                            kind: inl.kind,
-                            startLine: Int(inl.start_line),
-                            startColumn: Int(inl.start_column),
-                            endLine: Int(inl.end_line),
-                            endColumn: Int(inl.end_column),
-                            url: url,
-                            literal: literal
-                        ))
-                }
-            }
-
-            return (blocks, inlines)
         }
     }
 }

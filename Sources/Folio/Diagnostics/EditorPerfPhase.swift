@@ -21,7 +21,7 @@ package enum EditorPerfPhase: String, CaseIterable, Sendable {
         case .restyle: return "Coordinator.restyle"
         case .applyStyles: return "MarkdownLiveStyler.applyStyles"
         case .latexStyles: return "LaTeXLiveStyler.applyStyles"
-        case .parse: return "parseSpecAST"
+        case .parse: return "MarkdownParsedDocument.parse"
         case .draw: return "HybridMarkdownTextView.draw"
         case .autosaveWrite: return "autosaveWrite"
         case .undoPersist: return "persistUndoTimelines"

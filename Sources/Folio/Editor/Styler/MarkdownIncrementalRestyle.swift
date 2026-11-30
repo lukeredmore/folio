@@ -10,8 +10,7 @@ extension MarkdownLiveStyler {
     /// Restyles only the line regions that `edit` and the selection change since `previous` can
     /// affect, and keeps the attributes, decorations, and headings of every other line. The
     /// result equals a full restyle — when that cannot be shown, nothing is kept and the caller
-    /// must run `styleDocument`. A failed region check can leave regions restyled, which the full
-    /// restyle replaces.
+    /// must run `styleDocument`.
     package static func restyleIncrementally(
         _ storage: NSTextStorage,
         parameters: MarkdownStyleParameters,
@@ -29,10 +28,17 @@ extension MarkdownLiveStyler {
         case .failure(let failure): return .needsFullRestyle(failure.reason)
         }
 
-        let ast = edit == nil ? previous.ast : parseStyleAST(string)
+        let syntax = edit == nil ? previous.syntax : MarkdownParsedDocument.parse(string, sourceCodeMode: false)
         if edit != nil {
-            guard astMatchesOutsideRegions(old: previous.ast, new: ast, plan: plan) else {
+            guard previous.syntax.matchesOutsideRegions(newSyntax: syntax, plan: plan) else {
                 return .needsFullRestyle(.astChangedOutsideRegions)
+            }
+            for region in plan.regions {
+                if let endLine = region.newEndLine,
+                    !syntax.hasCheckpoint(atLine: endLine, location: NSMaxRange(region.newRange))
+                {
+                    return .needsFullRestyle(.regionDidNotEndAtCheckpoint)
+                }
             }
         }
 
@@ -55,35 +61,31 @@ extension MarkdownLiveStyler {
         }
         LaTeXMathRenderer.setDocumentMacros(macroState.macros)
 
+        let totalLines = syntax.lineCount
         var passes: [MarkdownStylePass] = []
         passes.reserveCapacity(plan.regions.count)
         for region in plan.regions {
-            storage.beginEditing()
-            let windowUpper = region.newEndLine ?? Int.max
+            let lastRegionLine = region.newEndLine.map { $0 - 1 } ?? totalLines
+            let lineWindow: ClosedRange<Int>? =
+                region.newRange.length > 0 && region.newStartLine <= lastRegionLine
+                ? (region.newStartLine...lastRegionLine)
+                : nil
             let pass = MarkdownStylePass(
                 storage: storage,
                 string: string,
                 nsString: text,
                 parameters: parameters,
                 selectedRange: selectedRange,
-                ast: ast,
-                lineWindow: region.newStartLine...max(region.newStartLine, windowUpper)
+                syntax: syntax,
+                lineWindow: lineWindow,
+                isEmptyWindow: lineWindow == nil
             )
-            storage.setAttributes(pass.baseAttributes, range: region.newRange)
-            let stop = pass.styleLines(
-                from: region.newRange.location,
-                lineNumber: region.newStartLine,
-                to: NSMaxRange(region.newRange)
-            )
-            let endedAtCheckpoint =
-                region.newEndLine.map { endLine in
-                    stop.index == NSMaxRange(region.newRange) && stop.lineNumber == endLine && !stop.inCodeFence
-                } ?? true
-            if endedAtCheckpoint {
-                pass.finish()
+            storage.beginEditing()
+            if region.newRange.length > 0 {
+                storage.setAttributes(pass.baseAttributes, range: region.newRange)
             }
+            pass.paintRegion()
             storage.endEditing()
-            guard endedAtCheckpoint else { return .needsFullRestyle(.regionDidNotEndAtCheckpoint) }
             passes.append(pass)
         }
 
@@ -107,7 +109,7 @@ extension MarkdownLiveStyler {
             text: text,
             parameters: parameters,
             selectedRange: selectedRange,
-            ast: ast,
+            syntax: syntax,
             documentMacros: macroState.macros,
             hasMacroKeywords: macroState.hasMacroKeywords,
             macrosBalancedAtCheckpoints: balancedCheckpoints,
@@ -245,103 +247,6 @@ extension MarkdownLiveStyler {
             merged.append(contentsOf: kept[keptIdx...])
         }
         return merged
-    }
-
-    /// Compares the styler-relevant AST projection (`relevantBlocks` and `links`) outside `plan.regions`
-    /// in two linear cursors without allocating intermediate arrays or copying AST nodes.
-    private static func astMatchesOutsideRegions(
-        old oldAST: MarkdownStyleAST,
-        new newAST: MarkdownStyleAST,
-        plan: MarkdownRestylePlan
-    ) -> Bool {
-        let shift = plan.shift
-
-        func isOutside(_ start: Int, _ end: Int, old: Bool) -> Bool? {
-            for region in plan.regions {
-                let first = old ? region.oldStartLine : region.newStartLine
-                let last = (old ? region.oldEndLine : region.newEndLine) ?? Int.max
-                if start >= first && end < last { return false }
-                if !(end < first || start >= last) { return nil }
-            }
-            return true
-        }
-
-        var oldBlockIdx = 0
-        var newBlockIdx = 0
-        let oldBlocks = oldAST.relevantBlocks
-        let newBlocks = newAST.relevantBlocks
-
-        while true {
-            while oldBlockIdx < oldBlocks.count {
-                let b = oldBlocks[oldBlockIdx]
-                guard let outside = isOutside(b.startLine, b.endLine, old: true) else { return false }
-                if outside { break }
-                oldBlockIdx += 1
-            }
-            while newBlockIdx < newBlocks.count {
-                let b = newBlocks[newBlockIdx]
-                guard let outside = isOutside(b.startLine, b.endLine, old: false) else { return false }
-                if outside { break }
-                newBlockIdx += 1
-            }
-            if oldBlockIdx == oldBlocks.count && newBlockIdx == newBlocks.count {
-                break
-            }
-            guard oldBlockIdx < oldBlocks.count && newBlockIdx < newBlocks.count else {
-                return false
-            }
-            let ob = oldBlocks[oldBlockIdx]
-            let nb = newBlocks[newBlockIdx]
-            let move = shift.map { $0.line(ob.startLine) - ob.startLine } ?? 0
-            if ob.kind != nb.kind || ob.startLine + move != nb.startLine || ob.endLine + move != nb.endLine {
-                return false
-            }
-            oldBlockIdx += 1
-            newBlockIdx += 1
-        }
-
-        var oldLinkIdx = 0
-        var newLinkIdx = 0
-        let oldLinks = oldAST.links
-        let newLinks = newAST.links
-
-        while true {
-            while oldLinkIdx < oldLinks.count {
-                let l = oldLinks[oldLinkIdx]
-                guard let outside = isOutside(l.startLine, l.endLine, old: true) else { return false }
-                if outside { break }
-                oldLinkIdx += 1
-            }
-            while newLinkIdx < newLinks.count {
-                let l = newLinks[newLinkIdx]
-                guard let outside = isOutside(l.startLine, l.endLine, old: false) else { return false }
-                if outside { break }
-                newLinkIdx += 1
-            }
-            if oldLinkIdx == oldLinks.count && newLinkIdx == newLinks.count {
-                break
-            }
-            guard oldLinkIdx < oldLinks.count && newLinkIdx < newLinks.count else {
-                return false
-            }
-            let ol = oldLinks[oldLinkIdx]
-            let nl = newLinks[newLinkIdx]
-            let move = shift.map { $0.line(ol.startLine) - ol.startLine } ?? 0
-            if ol.kind != nl.kind
-                || ol.startLine + move != nl.startLine
-                || ol.startColumn != nl.startColumn
-                || ol.endLine + move != nl.endLine
-                || ol.endColumn != nl.endColumn
-                || ol.url != nl.url
-                || ol.literal != nl.literal
-            {
-                return false
-            }
-            oldLinkIdx += 1
-            newLinkIdx += 1
-        }
-
-        return true
     }
 }
 

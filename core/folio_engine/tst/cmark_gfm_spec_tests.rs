@@ -1,5 +1,6 @@
 use folio_engine::markdown::{
-    parse_cmark_gfm_ast, render_markdown_to_html, CmarkBlockKind, CmarkInlineKind,
+    parse_markdown_syntax_default, render_markdown_to_html, SyntaxBlockKind, SyntaxInlineKind,
+    TableColumnAlignment,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -210,36 +211,49 @@ Here is a [reference link][ref] and a [shortcut] link.
 [ref]: https://example.com/ref
 [shortcut]: https://example.com/short
 ";
-    let ast = parse_cmark_gfm_ast(md);
-    let links: Vec<_> = ast
+    let doc = parse_markdown_syntax_default(md);
+    let links: Vec<_> = doc
         .inlines
         .iter()
-        .filter(|i| i.kind == CmarkInlineKind::Link)
+        .filter_map(|i| match &i.kind {
+            SyntaxInlineKind::Link {
+                url, is_reference, ..
+            } => Some((url.as_str(), *is_reference, &md[i.inner_bytes.clone()])),
+            _ => None,
+        })
         .collect();
     assert_eq!(links.len(), 2);
-    assert_eq!(links[0].url, "https://example.com/ref");
-    assert_eq!(links[0].literal, "reference link");
-    assert_eq!(links[1].url, "https://example.com/short");
-    assert_eq!(links[1].literal, "shortcut");
+    assert_eq!(
+        links[0],
+        ("https://example.com/ref", true, "reference link")
+    );
+    assert_eq!(links[1], ("https://example.com/short", true, "shortcut"));
 
-    assert!(ast
+    assert!(doc
         .blocks
         .iter()
-        .any(|b| b.kind == CmarkBlockKind::CodeBlock && b.flags == 0));
+        .any(|b| matches!(b.kind, SyntaxBlockKind::IndentedCode { .. })));
 
-    assert!(ast
+    assert!(doc.blocks.iter().any(|b| matches!(
+        &b.kind,
+        SyntaxBlockKind::Table { alignments, rows }
+            if alignments == &[TableColumnAlignment::Left, TableColumnAlignment::Right]
+                && rows.len() == 3
+    )));
+
+    let tasks: Vec<_> = doc
         .blocks
         .iter()
-        .any(|b| b.kind == CmarkBlockKind::Table && b.info == "lr" && b.level == 2));
-
-    let tasks: Vec<_> = ast
-        .blocks
-        .iter()
-        .filter(|b| b.kind == CmarkBlockKind::ListItem && (b.flags & 8) != 0)
+        .filter_map(|b| match &b.kind {
+            SyntaxBlockKind::ListItem {
+                is_task: true,
+                is_checked,
+                ..
+            } => Some(*is_checked),
+            _ => None,
+        })
         .collect();
-    assert_eq!(tasks.len(), 2);
-    assert_ne!(tasks[0].flags & 16, 0);
-    assert_eq!(tasks[1].flags & 16, 0);
+    assert_eq!(tasks, vec![true, false]);
 }
 
 #[test]
@@ -250,17 +264,23 @@ fn test_cmark_gfm_ast_extended_autolink_columns_match_source() {
 
 > c https://example.com/q d
 ";
-    let ast = parse_cmark_gfm_ast(md);
-    let lines: Vec<&str> = md.lines().collect();
-    let links: Vec<_> = ast
+    let doc = parse_markdown_syntax_default(md);
+    let autolinks: Vec<_> = doc
         .inlines
         .iter()
-        .filter(|i| i.kind == CmarkInlineKind::Link)
+        .filter_map(|i| match &i.kind {
+            SyntaxInlineKind::BareAutolink { url } => {
+                Some((&md[i.full_bytes.clone()], url.as_str()))
+            }
+            _ => None,
+        })
         .collect();
-    assert_eq!(links.len(), 3);
-    for link in links {
-        let line = lines[link.start_line as usize - 1];
-        let source = &line[link.start_column as usize - 1..link.end_column as usize];
-        assert_eq!(source, link.literal);
-    }
+    assert_eq!(
+        autolinks,
+        vec![
+            ("https://example.com/#/", "https://example.com/#/"),
+            ("www.example.com/a", "http://www.example.com/a"),
+            ("https://example.com/q", "https://example.com/q"),
+        ]
+    );
 }

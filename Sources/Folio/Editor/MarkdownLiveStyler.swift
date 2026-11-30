@@ -9,7 +9,7 @@ public final class MarkdownLiveStyler {
     public static let softLineBreakAttributeKey = NSAttributedString.Key("FolioSoftLineBreak")
     /// Marks an inactive inline math span (`$...$`) with its atomic layout metrics (`InlineMathLayoutInfo`).
     public static let inlineMathSpanAttributeKey = NSAttributedString.Key("FolioInlineMathSpan")
-    /// Marks any inline math span (`$...$`, active or inactive) so AST link resolution skips math content.
+    /// Marks any inline math span (`$...$`, active or inactive).
     public static let inlineMathLatexAttributeKey = NSAttributedString.Key("FolioInlineMathLatex")
     /// Marks ranges (math, code, syntax tokens) where spellcheck squiggles must be suppressed.
     public static let noSpellCheckAttributeKey = NSAttributedString.Key("FolioNoSpellCheck")
@@ -59,45 +59,6 @@ public final class MarkdownLiveStyler {
         }
     }
 
-    static let headingRegex = try! NSRegularExpression(pattern: #"^( {0,3})(#{1,6})(?:([ \t]+)(.*?))?(?:(?<![ \t])[ \t]+#+[ \t]*)?$"#)
-    static let setextH1Regex = try! NSRegularExpression(pattern: #"^ {0,3}=+[ \t]*$"#)
-    static let setextH2Regex = try! NSRegularExpression(pattern: #"^ {0,3}-{2,}[ \t]*$"#)
-    static let blockquoteRegex = try! NSRegularExpression(pattern: #"^(\s*>+[ \t]*)(.*)$"#)
-    static let taskListRegex = try! NSRegularExpression(pattern: #"^([ \t]*)([-*+]|\d+[.)])([ \t]+)(\[[ xX]\])([ \t]+)(.*)$"#)
-    static let unorderedListRegex = try! NSRegularExpression(pattern: #"^([ \t]*)([-*+])([ \t]+)(.+)$"#)
-    static let orderedListRegex = try! NSRegularExpression(pattern: #"^([ \t]*)(\d+[.)])([ \t]+)(.+)$"#)
-    static let hrRegex = try! NSRegularExpression(pattern: #"^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$"#)
-    static let codeFenceOpenRegex = try! NSRegularExpression(pattern: #"^ {0,3}(`{3,}|~{3,})([ \t]*[^`~\n]*)$"#)
-    static let linkRefDefRegex = try! NSRegularExpression(pattern: #"^( {0,3}\[[^\]]+\]:)([ \t]*)(<?[^\s>]+>?)(?:([ \t]+)(["'(].*["')]))?[ \t]*$"#)
-
-    // Inline regexes
-    static let escapeRegex = try! NSRegularExpression(pattern: ##"\\([!\"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~])"##)
-    static let htmlBrRegex = try! NSRegularExpression(pattern: #"<br\s*/?>"#, options: [.caseInsensitive])
-    static let htmlImgTagRegex = try! NSRegularExpression(pattern: #"<img\b([^>]*?)/?>"#, options: [.caseInsensitive])
-    static let htmlVideoTagRegex = try! NSRegularExpression(pattern: #"<video\b([^>]*?)(?:/>|>(.*?)</video\s*>)"#, options: [.caseInsensitive])
-    static let htmlPairedTagRegex = try! NSRegularExpression(
-        pattern: #"(<(kbd|u|ins|mark|sup|sub|b|strong|i|em|s|del|strike|code|summary)\b[^>]*>)(.*?)(</\2\s*>)"#,
-        options: [.caseInsensitive]
-    )
-    static let htmlDetailsTagRegex = try! NSRegularExpression(pattern: #"</?details\b[^>]*>"#, options: [.caseInsensitive])
-    static let htmlAttrRegex = try! NSRegularExpression(pattern: #"\b([a-zA-Z_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"#)
-    static let boldItalicRegex = try! NSRegularExpression(
-        pattern:
-            #"(?<!\*)\*\*\*(?!\*)(?=\S)((?:(?!\*\*\*)[\s\S])+?)(?<=\S)\*\*\*(?!\*)|(?<![\p{L}\p{N}_])___(?!_)(?=\S)((?:(?!___)[\s\S])+?)(?<=\S)___(?![\p{L}\p{N}_])"#
-    )
-    static let boldAsteriskRegex = try! NSRegularExpression(pattern: #"(?<!\*)\*\*(?!\*)(?=\S)((?:(?!\*\*)[\s\S])+?)(?<=\S)\*\*(?!\*)"#)
-    static let boldUnderscoreRegex = try! NSRegularExpression(pattern: #"(?<![\p{L}\p{N}_])__(?!_)(?=\S)((?:(?!__)[\s\S])+?)(?<=\S)__(?![\p{L}\p{N}_])"#)
-    static let italicAsteriskRegex = try! NSRegularExpression(pattern: #"(?<!\*)\*(?!\*)(?=\S)((?:[^\*]|\*\*(?=\S)[^\*]+?(?<=\S)\*\*)+?)(?<=\S)\*(?!\*)"#)
-    static let italicUnderscoreRegex = try! NSRegularExpression(
-        pattern: #"(?<![\p{L}\p{N}_])_(?!_)(?=\S)((?:[^_]|__(?=\S)[^_]+?(?<=\S)__|(?<=[\p{L}\p{N}])_(?=[\p{L}\p{N}]))+?)(?<=\S)_(?![\p{L}\p{N}_])"#
-    )
-    static let strikeRegex = try! NSRegularExpression(pattern: #"(?<!~)(~~)(?!~)(?=\S)((?:(?!~~)[\s\S])+?)(?<=\S)(~~)(?!~)"#)
-    static let highlightRegex = try! NSRegularExpression(pattern: #"(?<!=)(==)(?!=)(?=\S)((?:(?!==)[\s\S])+?)(?<=\S)(==)(?!=)"#)
-    static let inlineMathRegex = try! NSRegularExpression(pattern: #"(?<!\$)(\$)(?!\$)(?=\S)([^\$\n]+?)(?<=\S)(?<!\$)(\$)(?![\$\d])"#)
-    static let autolinkRegex = try! NSRegularExpression(pattern: #"(<)((?:https?://|mailto:)[^>\s]+|[a-zA-Z0-9._%+\-]+@(?:[a-zA-Z0-9\-]+\.)+[a-zA-Z]{2,})(>)"#)
-    static let multiSpaceRegex = try! NSRegularExpression(pattern: #"[ \t]{2,}"#)
-    static let leadingSpaceRegex = try! NSRegularExpression(pattern: #"^[ \t]+"#, options: [.anchorsMatchLines])
-    static let trailingSpaceRegex = try! NSRegularExpression(pattern: #"[ \t]+$"#, options: [.anchorsMatchLines])
     static let latexCommandRegex = try! NSRegularExpression(pattern: #"\\[a-zA-Z]+|\\[^a-zA-Z\s]"#)
     static let latexBracesRegex = try! NSRegularExpression(pattern: #"[\{\}\^_]"#)
 
@@ -168,20 +129,19 @@ public final class MarkdownLiveStyler {
         let hasMacroKeywords = !sourceCodeMode && containsMacroKeywords(in: nsString, range: fullRange)
         let documentMacros = hasMacroKeywords ? LaTeXMacroExpander.extractDocumentMacros(from: string) : [:]
         LaTeXMathRenderer.setDocumentMacros(documentMacros)
-        let ast = sourceCodeMode ? MarkdownStyleAST.empty : parseStyleAST(string)
+        let syntax = MarkdownParsedDocument.parse(string, sourceCodeMode: sourceCodeMode)
 
-        storage.beginEditing()
         let pass = MarkdownStylePass(
             storage: storage,
             string: string,
             nsString: nsString,
             parameters: parameters,
             selectedRange: selectedRange,
-            ast: ast
+            syntax: syntax
         )
+        storage.beginEditing()
         storage.setAttributes(pass.baseAttributes, range: fullRange)
-        pass.styleLines(from: 0, lineNumber: 1, to: fullRange.length)
-        pass.finish()
+        pass.paintRegion()
         storage.endEditing()
         if wasSourceMode != sourceCodeMode || wasLaTeX {
             LaTeXBlockStyleCache.invalidateLayoutManagers(for: storage, fullRange: fullRange)
@@ -193,7 +153,7 @@ public final class MarkdownLiveStyler {
                 text: pass.nsString,
                 parameters: parameters,
                 selectedRange: selectedRange,
-                ast: ast,
+                syntax: syntax,
                 documentMacros: documentMacros,
                 hasMacroKeywords: hasMacroKeywords,
                 macrosBalancedAtCheckpoints: areBracesBalancedAtCheckpoints(
@@ -275,10 +235,5 @@ public final class MarkdownLiveStyler {
             }
         }
         return true
-    }
-
-    static func parseStyleAST(_ string: String) -> MarkdownStyleAST {
-        let parsed = parseSpecAST(string)
-        return MarkdownStyleAST(blocks: parsed.blocks, inlines: parsed.inlines)
     }
 }
