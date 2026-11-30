@@ -7,7 +7,7 @@
 
 pub mod protected;
 
-use crate::markdown::{parse_cmark_gfm_ast, CmarkBlockKind};
+use crate::markdown::parse_markdown_syntax_default;
 use protected::split_words;
 
 /// A paragraph rewrapped to a target width. Line numbers are 1-based and inclusive.
@@ -79,13 +79,11 @@ pub fn reflow_markdown(markdown: &str, width: usize) -> String {
 
 /// Returns `(start_line, end_line, start_column)` for every paragraph block.
 fn paragraph_spans(markdown: &str) -> Vec<(u32, u32, u32)> {
-    parse_cmark_gfm_ast(markdown)
-        .blocks
+    parse_markdown_syntax_default(markdown)
+        .paragraphs
         .into_iter()
-        .filter(|b| {
-            b.kind == CmarkBlockKind::Paragraph && b.start_line > 0 && b.end_line >= b.start_line
-        })
-        .map(|b| (b.start_line, b.end_line, b.start_column.max(1)))
+        .filter(|p| p.start_line > 0 && p.end_line >= p.start_line)
+        .map(|p| (p.start_line, p.end_line, p.start_utf8_col.max(1)))
         .collect()
 }
 

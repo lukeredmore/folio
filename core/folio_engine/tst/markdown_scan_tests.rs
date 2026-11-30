@@ -85,6 +85,7 @@ fn test_gfm_table_splitting_with_code_pipes_and_escaped_pipes() {
                 is_tentative_single_row,
                 alignments,
                 rows,
+                ..
             } => Some((*is_tentative_single_row, alignments.clone(), rows.clone())),
             _ => None,
         })

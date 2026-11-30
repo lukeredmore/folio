@@ -54,8 +54,13 @@ pub(crate) fn parse_table_row_spans(
         && bytes[trim_end - 1] == b'|'
         && is_unescaped_at(bytes, inner_start, trim_end - 1);
     let inner_end = trim_end - usize::from(has_close_pipe);
-    let closing_pipe_bytes = has_close_pipe
-        .then(|| (line_start_byte + trim_end - 1)..(line_start_byte + content_line.len()));
+    let closing_pipe_bytes = if has_close_pipe {
+        Some((line_start_byte + trim_end - 1)..content_end_byte)
+    } else if ws_trail > 0 {
+        Some((line_start_byte + trim_end)..content_end_byte)
+    } else {
+        None
+    };
 
     let pipe_indices = find_unescaped_cell_pipes(&content_line[inner_start..inner_end]);
     let mut cells = Vec::with_capacity(pipe_indices.len() + 1);
@@ -228,7 +233,7 @@ pub(crate) fn unescape_table_cell(cell: &str) -> String {
 #[must_use]
 pub fn is_gfm_table_delimiter_row(line: &str) -> bool {
     let trimmed = line.trim();
-    if !trimmed.contains('|') || !trimmed.contains('-') {
+    if !trimmed.contains('-') || !is_gfm_table_candidate_line(trimmed) {
         return false;
     }
     let cells = split_gfm_table_cells(trimmed);
@@ -236,6 +241,33 @@ pub fn is_gfm_table_delimiter_row(line: &str) -> bool {
         return false;
     }
     cells.iter().all(|c| parse_cell_alignment(c).is_some())
+}
+
+/// Checks whether a text slice contains block-context syntax whose effect can reach past a blank
+/// line (fenced code, `$$` display math, `<svg` / `</svg`, HTML block start, GFM table separator
+/// row, or a document-leading `---` front-matter delimiter).
+#[must_use]
+pub fn has_markdown_block_context_syntax(slice: &str, starts_document: bool) -> bool {
+    let lower = slice.to_ascii_lowercase();
+    if lower.contains("<svg") || lower.contains("</svg") {
+        return true;
+    }
+    for (line_idx, raw_line) in slice.split('\n').enumerate() {
+        let stripped = raw_line.trim_end_matches('\r');
+        let trimmed = stripped.trim();
+        if trimmed.starts_with("```")
+            || trimmed.starts_with("~~~")
+            || trimmed.starts_with("$$")
+            || trimmed.starts_with('<')
+            || is_gfm_table_delimiter_row(stripped)
+        {
+            return true;
+        }
+        if starts_document && line_idx == 0 && trimmed.starts_with("---") {
+            return true;
+        }
+    }
+    false
 }
 
 pub(crate) fn parse_delimiter_alignments(line: &str) -> Vec<TableColumnAlignment> {

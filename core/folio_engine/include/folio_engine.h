@@ -208,6 +208,268 @@ OTMarkdownAstResult* ot_engine_parse_markdown_ast(const char* markdown_utf8);
 void ot_engine_free_markdown_ast(OTMarkdownAstResult* result);
 
 // ============================================================================
+// 5b. Unified Zero-Rescan Flat UTF-16 Markdown CST & Token-Span Core
+// ============================================================================
+
+#define OT_UTF16_LOC_NONE UINT32_MAX
+
+typedef struct OTUtf16Range {
+    uint32_t loc; // 0-based UTF-16 code unit offset, or OT_UTF16_LOC_NONE when absent
+    uint32_t len; // UTF-16 code unit length
+} OTUtf16Range;
+
+typedef struct OTStringSlice {
+    uint32_t offset; // UTF-8 byte offset into OTMarkdownSyntaxResult.string_arena
+    uint32_t len;    // UTF-8 byte length (0 when empty)
+} OTStringSlice;
+
+#define OT_MD_LINE_FLAG_IS_BLANK          (1u << 0)
+#define OT_MD_LINE_FLAG_OVER_MAX_LEN      (1u << 1)
+#define OT_MD_LINE_FLAG_IN_INDENTED_CODE  (1u << 2)
+#define OT_MD_LINE_FLAG_HAS_CODE_INDENT   (1u << 3)
+
+typedef struct OTMarkdownLineRecord {
+    uint32_t line_number;       // 1-based (lines[i].line_number == i + 1)
+    uint32_t flags;             // OT_MD_LINE_FLAG_*
+    uint32_t indent_cols;       // 4-space tab-expanded leading indentation columns
+    OTUtf16Range line_range;    // includes trailing \r\n or \n
+    OTUtf16Range content_range; // stripped of trailing \r and \n
+} OTMarkdownLineRecord;
+
+typedef struct OTMarkdownCheckpoint {
+    uint32_t line_number;       // 1-based
+    OTUtf16Range line_range;    // includes trailing \r\n or \n
+} OTMarkdownCheckpoint;
+
+typedef struct OTMarkdownParagraphSpan {
+    uint32_t start_line;        // 1-based, inclusive
+    uint32_t end_line;          // 1-based, inclusive
+    uint32_t start_utf8_col;    // 1-based UTF-8 byte column on start_line
+} OTMarkdownParagraphSpan;
+
+typedef enum OTMarkdownBlockSyntaxKind {
+    OT_MD_SYNTAX_ATX_HEADING = 1,
+    OT_MD_SYNTAX_SETEXT_HEADING = 2,
+    OT_MD_SYNTAX_FENCED_CODE = 3,
+    OT_MD_SYNTAX_INDENTED_CODE = 4,
+    OT_MD_SYNTAX_DISPLAY_MATH = 5,
+    OT_MD_SYNTAX_RAW_SVG_BLOCK = 6,
+    OT_MD_SYNTAX_HTML_BLOCK = 7,
+    OT_MD_SYNTAX_THEMATIC_BREAK = 8,
+    OT_MD_SYNTAX_BLOCKQUOTE_LINE = 9,
+    OT_MD_SYNTAX_LIST_ITEM_LINE = 10,
+    OT_MD_SYNTAX_LINK_REF_DEF = 11,
+    OT_MD_SYNTAX_PARAGRAPH_LINE = 12,
+    OT_MD_SYNTAX_TABLE = 13
+} OTMarkdownBlockSyntaxKind;
+
+#define OT_MD_BLOCK_FLAG_HAS_CLOSING_DELIM     (1u << 0)
+#define OT_MD_BLOCK_FLAG_IS_SINGLE_LINE        (1u << 1)
+#define OT_MD_BLOCK_FLAG_RENDERS_IN_WEBVIEW    (1u << 2)
+#define OT_MD_BLOCK_FLAG_IS_ORDERED            (1u << 3)
+#define OT_MD_BLOCK_FLAG_IS_TASK               (1u << 4)
+#define OT_MD_BLOCK_FLAG_IS_CHECKED            (1u << 5)
+#define OT_MD_BLOCK_FLAG_STAR_BULLET           (1u << 6)
+#define OT_MD_BLOCK_FLAG_HAS_LIST_CONTAINER    (1u << 7)
+#define OT_MD_BLOCK_FLAG_IN_BLOCKQUOTE         (1u << 8)
+#define OT_MD_BLOCK_FLAG_TENTATIVE_SINGLE_ROW  (1u << 9)
+#define OT_MD_BLOCK_FLAG_HTML_BLOCK_FALLBACK   (1u << 10)
+
+typedef struct OTMarkdownBlockRecord {
+    uint32_t kind;                  // OTMarkdownBlockSyntaxKind
+    uint32_t flags;                 // OT_MD_BLOCK_FLAG_*
+    uint32_t start_line;            // 1-based
+    uint32_t end_line;              // 1-based
+    uint32_t prefix_max_end_line;   // running max(end_line) for O(log N + k) windowing
+    uint16_t level;                 // heading 1..6, bq nest_level, list/container nest_level, or table num_cols
+    uint16_t aux_u16;               // fence stripped_spaces, inner bq ATX level, list indent_cols, or para leading_indent_cols
+    OTUtf16Range full_range;        // block or lineRange (with \n)
+    OTUtf16Range content_range;     // stripped line content or block sourceRange (without trailing \n)
+    OTUtf16Range range_a;           // ATX: prefix; Setext: underline lineRange; Bq: marker; List/Para: leadingWS; RefDef: prefix; Fence/Math: openDelim
+    OTUtf16Range range_b;           // ATX: title; Setext: underline contentRange; List: markerSymbol; RefDef: dest; Fence/Math: closeDelim
+    OTUtf16Range range_c;           // ATX: closingSuffix; Bq: innerHeadingPrefix; List: postMarkerWS; RefDef: title
+    OTUtf16Range range_d;           // Task List: boxRange ([ ]/[x]); Bq inner ATX: closingSuffix
+    OTUtf16Range range_e;           // Task List: spaceAfterBoxRange
+    OTUtf16Range body_range;        // List/Task/Bq/Para inline prose body range
+    uint32_t child_first;           // Table: first index in table_rows; Fenced/Indented/Math/SVG/HTML/Setext: first index in sub_lines
+    uint32_t child_count;           // count of table_rows or sub_lines
+    OTStringSlice primary_text;     // Heading: title; Fence: language; Math: multiline_latex; SVG: raw_svg_source; Table: alignments ("lcrn")
+    OTStringSlice secondary_text;   // Mermaid/SVG Fence: trimmed body_source; RefDef: resolved url
+} OTMarkdownBlockRecord;
+
+typedef enum OTMarkdownSubLineRole {
+    OT_MD_SUBLINE_SETEXT_TITLE = 1,
+    OT_MD_SUBLINE_FENCE_OPEN = 2,
+    OT_MD_SUBLINE_FENCE_BODY = 3,
+    OT_MD_SUBLINE_FENCE_CLOSE = 4,
+    OT_MD_SUBLINE_INDENTED_CODE = 5,
+    OT_MD_SUBLINE_MATH_SINGLE = 6,
+    OT_MD_SUBLINE_MATH_OPEN = 7,
+    OT_MD_SUBLINE_MATH_BODY = 8,
+    OT_MD_SUBLINE_MATH_CLOSE = 9,
+    OT_MD_SUBLINE_SVG_LINE = 10,
+    OT_MD_SUBLINE_HTML_LINE = 11
+} OTMarkdownSubLineRole;
+
+typedef struct OTMarkdownSubLine {
+    uint32_t line_number;
+    uint16_t role;                  // OTMarkdownSubLineRole
+    uint16_t aux_u16;               // leading_spaces for FENCE_OPEN / FENCE_BODY / FENCE_CLOSE
+    OTUtf16Range line_range;
+    OTUtf16Range content_range;
+} OTMarkdownSubLine;
+
+#define OT_MD_TABLE_ROW_FLAG_HEADER    (1u << 0)
+#define OT_MD_TABLE_ROW_FLAG_SEPARATOR (1u << 1)
+
+typedef struct OTMarkdownTableRow {
+    uint32_t line_number;
+    uint32_t flags;                 // OT_MD_TABLE_ROW_FLAG_*
+    uint32_t body_row_index;
+    OTUtf16Range line_range;
+    OTUtf16Range content_range;
+    OTUtf16Range closing_pipe_range;
+    uint32_t cell_first;
+    uint32_t cell_count;
+} OTMarkdownTableRow;
+
+typedef struct OTMarkdownTableCell {
+    OTUtf16Range leading_delimiter_range;
+    OTUtf16Range content_range;
+    OTUtf16Range trailing_spaces_range;
+} OTMarkdownTableCell;
+
+typedef enum OTMarkdownInlineSyntaxKind {
+    OT_MD_INL_CODE = 1,
+    OT_MD_INL_MATH = 2,
+    OT_MD_INL_ESCAPE = 3,
+    OT_MD_INL_LINK = 4,             // inline + reference links
+    OT_MD_INL_IMAGE = 5,            // inline + reference + anchor images
+    OT_MD_INL_ANGLE_AUTOLINK = 6,
+    OT_MD_INL_BARE_AUTOLINK = 7,
+    OT_MD_INL_HTML_BR = 8,
+    OT_MD_INL_HTML_MEDIA = 9,       // <img> / <video>
+    OT_MD_INL_HTML_PAIRED = 10,     // <kbd>, <mark>, <sup/sub>, <u/s/b/i/code/summary/span>
+    OT_MD_INL_HTML_DETAILS = 11,    // standalone <details...>, </details>, <summary...>, </summary>
+    OT_MD_INL_EMPH = 12,
+    OT_MD_INL_STRONG = 13,
+    OT_MD_INL_STRONG_EMPH = 14,
+    OT_MD_INL_STRIKETHROUGH = 15,
+    OT_MD_INL_HIGHLIGHT = 16,
+    OT_MD_INL_HTML_SVG = 17
+} OTMarkdownInlineSyntaxKind;
+
+typedef enum OTMarkdownHtmlTagSubtype {
+    OT_MD_HTML_TAG_NONE = 0,
+    OT_MD_HTML_TAG_KBD = 1,
+    OT_MD_HTML_TAG_UNDERLINE = 2,
+    OT_MD_HTML_TAG_STRIKETHROUGH = 3,
+    OT_MD_HTML_TAG_MARK = 4,
+    OT_MD_HTML_TAG_SUPERSCRIPT = 5,
+    OT_MD_HTML_TAG_SUBSCRIPT = 6,
+    OT_MD_HTML_TAG_BOLD = 7,
+    OT_MD_HTML_TAG_ITALIC = 8,
+    OT_MD_HTML_TAG_CODE = 9,
+    OT_MD_HTML_TAG_DETAILS = 10,
+    OT_MD_HTML_TAG_SUMMARY = 11,
+    OT_MD_HTML_TAG_SPAN = 12
+} OTMarkdownHtmlTagSubtype;
+
+#define OT_MD_INL_HTML_SUBTYPE_MASK          0xFFu
+#define OT_MD_INL_FLAG_IS_VIDEO              (1u << 8)
+#define OT_MD_INL_FLAG_IS_REFERENCE          (1u << 9)
+#define OT_MD_INL_FLAG_IS_ANCHOR_IMAGE       (1u << 10)
+#define OT_MD_INL_FLAG_SPACE_STRIPPED        (1u << 11)
+#define OT_MD_INL_FLAG_IN_TABLE_CELL         (1u << 12)
+#define OT_MD_INL_FLAG_MULTILINE_SOFT_JOINED (1u << 13)
+#define OT_MD_INL_FLAG_HTML_BLOCK_FALLBACK   (1u << 14)
+
+typedef struct OTMarkdownInlineRecord {
+    uint32_t kind;                  // OTMarkdownInlineSyntaxKind
+    uint32_t flags;                 // OT_MD_INL_*
+    uint32_t start_line;            // 1-based
+    uint32_t end_line;              // 1-based
+    uint32_t prefix_max_end_line;   // running max(end_line) for O(log N + k) windowing
+    OTUtf16Range full_range;
+    OTUtf16Range open_range;
+    OTUtf16Range inner_range;
+    OTUtf16Range close_range;       // closing delimiter or link/image trailingSyntaxRange
+    OTStringSlice primary_str;      // url / src / latex / code literal / normalized svg
+    OTStringSlice secondary_str;    // image/media alt or link title
+    float explicit_width;           // <= 0 if unset
+    float explicit_height;          // <= 0 if unset
+} OTMarkdownInlineRecord;
+
+typedef enum OTMarkdownWhitespaceKind {
+    OT_MD_WS_SOFT_LINE_BREAK = 1,
+    OT_MD_WS_JOINED_CONTINUATION_EDGE = 2,
+    OT_MD_WS_INACTIVE_COLLAPSE = 3,
+    OT_MD_WS_HARD_LINE_BREAK = 4
+} OTMarkdownWhitespaceKind;
+
+#define OT_MD_WS_FLAG_HTML_BLOCK_FALLBACK (1u << 0)
+
+typedef struct OTMarkdownWhitespaceSpan {
+    uint32_t kind;                  // OTMarkdownWhitespaceKind
+    uint32_t flags;                 // OT_MD_WS_FLAG_*
+    uint32_t line_number;           // 1-based
+    OTUtf16Range range;
+} OTMarkdownWhitespaceSpan;
+
+typedef struct OTMarkdownSyntaxResult {
+    OTMarkdownLineRecord* lines;
+    size_t line_count;
+    OTMarkdownCheckpoint* checkpoints;
+    size_t checkpoint_count;
+    OTMarkdownParagraphSpan* paragraphs;
+    size_t paragraph_count;
+    OTMarkdownBlockRecord* blocks;
+    size_t block_count;
+    OTMarkdownSubLine* sub_lines;
+    size_t sub_line_count;
+    OTMarkdownTableRow* table_rows;
+    size_t table_row_count;
+    OTMarkdownTableCell* table_cells;
+    size_t table_cell_count;
+    OTMarkdownInlineRecord* inlines;
+    size_t inline_count;
+    OTMarkdownWhitespaceSpan* whitespace;
+    size_t whitespace_count;
+    char* string_arena;
+    size_t string_arena_len;
+} OTMarkdownSyntaxResult;
+
+typedef struct OTMarkdownLineRegion {
+    uint32_t old_start_line;
+    uint32_t old_end_line; // UINT32_MAX for EOF
+    uint32_t new_start_line;
+    uint32_t new_end_line; // UINT32_MAX for EOF
+} OTMarkdownLineRegion;
+
+OTMarkdownSyntaxResult* ot_engine_parse_markdown_syntax(
+    const char* markdown_utf8,
+    bool source_code_mode,
+    uint32_t max_styled_line_utf16_len
+);
+void ot_engine_free_markdown_syntax(OTMarkdownSyntaxResult* result);
+
+bool ot_engine_markdown_matches_outside_regions(
+    const OTMarkdownSyntaxResult* old_syntax,
+    const OTMarkdownSyntaxResult* new_syntax,
+    const OTMarkdownLineRegion* regions,
+    size_t region_count,
+    int32_t utf16_delta_after_edit,
+    int32_t line_delta_after_edit,
+    uint32_t old_boundary_utf16,
+    uint32_t old_boundary_line
+);
+
+bool ot_engine_has_markdown_block_context_syntax(
+    const char* slice_utf8,
+    bool starts_document
+);
+
+// ============================================================================
 // 6. Markdown Source Reflow (paragraph hard-wrap)
 // ============================================================================
 

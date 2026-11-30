@@ -30,11 +30,15 @@ pub use line_index::{
 };
 pub use newline::{compute_newline_continuation, replace_code_fence_language};
 pub use syntax::{
-    InnerAtxHeadingSpan, ListIndentSpec, MarkdownCheckpoint, MarkdownSyntaxDocument, SyntaxBlock,
+    DisplayMathLineRole, InnerAtxHeadingSpan, ListIndentSpec, MarkdownCheckpoint,
+    MarkdownParagraphSpan, MarkdownSyntaxDocument, ParagraphLineRecord, SyntaxBlock,
     SyntaxBlockKind, SyntaxInline, SyntaxInlineKind, SyntaxSubLine, SyntaxTableCell,
     SyntaxTableRow, SyntaxWhitespaceKind, SyntaxWhitespaceSpan, TableColumnAlignment,
 };
-pub use tables::{is_gfm_table_candidate_line, is_gfm_table_delimiter_row, split_gfm_table_cells};
+pub use tables::{
+    has_markdown_block_context_syntax, is_gfm_table_candidate_line, is_gfm_table_delimiter_row,
+    split_gfm_table_cells,
+};
 pub use types::{
     CmarkAstAnalysis, CmarkBlockKind, CmarkBlockSpan, CmarkInlineKind, CmarkInlineSpan,
     HtmlInlineTagKind, MarkdownAnalysis, MarkdownBlockDecoration, MarkdownBlockDecorationKind,

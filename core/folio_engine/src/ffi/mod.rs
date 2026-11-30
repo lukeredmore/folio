@@ -1,11 +1,21 @@
 pub mod editing_ffi;
 pub mod latex_ffi;
 pub mod markdown_ffi;
+pub mod markdown_syntax_ffi;
+pub mod markdown_syntax_match;
 pub mod math_ffi;
 
 pub use editing_ffi::*;
 pub use latex_ffi::*;
 pub use markdown_ffi::*;
+pub use markdown_syntax_ffi::{
+    ot_engine_free_markdown_syntax, ot_engine_has_markdown_block_context_syntax,
+    ot_engine_parse_markdown_syntax, OTMarkdownBlockRecord, OTMarkdownCheckpoint,
+    OTMarkdownInlineRecord, OTMarkdownLineRecord, OTMarkdownLineRegion, OTMarkdownParagraphSpan,
+    OTMarkdownSubLine, OTMarkdownSyntaxResult, OTMarkdownTableCell, OTMarkdownTableRow,
+    OTMarkdownWhitespaceSpan, OTStringSlice, OTUtf16Range, OT_UTF16_LOC_NONE,
+};
+pub use markdown_syntax_match::ot_engine_markdown_matches_outside_regions;
 pub use math_ffi::*;
 
 use std::ffi::{CStr, CString};

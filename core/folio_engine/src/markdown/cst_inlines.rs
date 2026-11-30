@@ -20,6 +20,7 @@ pub(crate) struct BlockLineMapEntry {
     pub content_start_byte: usize,
     pub content_end_byte: usize,
     pub partial_tab_spaces: usize,
+    pub over_max_len: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -61,6 +62,7 @@ impl<'a> BlockTextMapper<'a> {
                     content_start_byte: start_b,
                     content_end_byte: info.content_byte_range.end,
                     partial_tab_spaces: 0,
+                    over_max_len: info.over_max_len,
                 });
             } else {
                 let raw_line = &markdown.as_bytes()[info.content_byte_range.clone()];
@@ -75,6 +77,7 @@ impl<'a> BlockTextMapper<'a> {
                     content_start_byte: info.content_byte_range.start + rel_start,
                     content_end_byte: info.content_byte_range.end,
                     partial_tab_spaces: tab_spaces,
+                    over_max_len: info.over_max_len,
                 });
             }
         }
@@ -97,6 +100,7 @@ impl<'a> BlockTextMapper<'a> {
         cell_content_bytes: Range<usize>,
         table_start_col_1based: u32,
         row_first_nonspace_byte: usize,
+        over_max_len: bool,
     ) -> Self {
         let line1_block_offset = (table_start_col_1based.saturating_sub(1) as usize)
             + cell_content_bytes
@@ -123,6 +127,7 @@ impl<'a> BlockTextMapper<'a> {
                 content_start_byte: cell_content_bytes.start,
                 content_end_byte: cell_content_bytes.end,
                 partial_tab_spaces: 0,
+                over_max_len,
             }],
             cell_escaped_pipes,
             search_cursor_byte: cell_content_bytes.start,
@@ -134,7 +139,8 @@ impl<'a> BlockTextMapper<'a> {
         let adjusted = line.saturating_add(self.line_shift);
         let first = self.lines.first()?.line_number;
         let idx = usize::try_from(adjusted.checked_sub(first)?).ok()?;
-        self.lines.get(idx)
+        let entry = self.lines.get(idx)?;
+        (!entry.over_max_len).then_some(entry)
     }
 
     fn unescaped_to_raw_rel(&self, rel: usize, is_end: bool) -> usize {
@@ -239,6 +245,24 @@ pub(crate) unsafe fn collect_plain_text(node: *mut CmarkNode, out: &mut String) 
     while !child.is_null() {
         collect_plain_text(child, out);
         child = cmark_node_next(child);
+    }
+}
+
+unsafe fn min_descendant_start_line(node: *mut CmarkNode) -> u32 {
+    let own = cmark_node_get_start_line(node).max(0) as u32;
+    let mut best = if own > 0 { own } else { u32::MAX };
+    let mut child = cmark_node_first_child(node);
+    while !child.is_null() {
+        let c_min = min_descendant_start_line(child);
+        if c_min > 0 {
+            best = best.min(c_min);
+        }
+        child = cmark_node_next(child);
+    }
+    if best == u32::MAX {
+        0
+    } else {
+        best
     }
 }
 
@@ -368,21 +392,19 @@ unsafe fn emit_code_inline(
             )
         };
     mapper.search_cursor_byte = mapper.search_cursor_byte.max(tick_close);
-    out.push(SyntaxInline {
-        start_line: line_index.line_for_byte(tick_open),
-        end_line: line_index.line_for_byte(tick_close.saturating_sub(1)),
-        prefix_max_end_line: 0,
-        full_bytes: tick_open..tick_close,
+    out.push(SyntaxInline::new(
+        line_index,
+        tick_open..tick_close,
         open_bytes,
         inner_bytes,
         close_bytes,
-        kind: SyntaxInlineKind::Code {
+        SyntaxInlineKind::Code {
             literal: cstr_string(cmark_node_get_literal(node)),
             raw_backtick_open_bytes: tick_open..raw_inner_start,
             raw_backtick_close_bytes: raw_inner_end..tick_close,
             space_stripped,
         },
-    });
+    ));
 }
 
 unsafe fn emit_emph_or_strong(
@@ -422,16 +444,14 @@ unsafe fn emit_emph_or_strong(
         && matches!(bytes.get(s..s + 3), Some(b"***" | b"___"))
         && bytes.get(e - 3..e) == bytes.get(s..s + 3)
     {
-        out.push(SyntaxInline {
-            start_line: line_index.line_for_byte(s),
-            end_line: line_index.line_for_byte(e.saturating_sub(1)),
-            prefix_max_end_line: 0,
-            full_bytes: s..e,
-            open_bytes: s..(s + 3),
-            inner_bytes: (s + 3)..(e - 3),
-            close_bytes: (e - 3)..e,
-            kind: SyntaxInlineKind::StrongEmphasis,
-        });
+        out.push(SyntaxInline::new(
+            line_index,
+            s..e,
+            s..(s + 3),
+            (s + 3)..(e - 3),
+            (e - 3)..e,
+            SyntaxInlineKind::StrongEmphasis,
+        ));
         collect_children_inlines(first, mapper, line_index, Some((s + 3, e - 3)), out);
         mapper.search_cursor_byte = mapper.search_cursor_byte.max(e);
         return;
@@ -446,16 +466,14 @@ unsafe fn emit_emph_or_strong(
     } else {
         SyntaxInlineKind::Emphasis
     };
-    out.push(SyntaxInline {
-        start_line: line_index.line_for_byte(s),
-        end_line: line_index.line_for_byte(e.saturating_sub(1)),
-        prefix_max_end_line: 0,
-        full_bytes: s..e,
-        open_bytes: s..(s + dlen),
-        inner_bytes: (s + dlen)..(e - dlen),
-        close_bytes: (e - dlen)..e,
+    out.push(SyntaxInline::new(
+        line_index,
+        s..e,
+        s..(s + dlen),
+        (s + dlen)..(e - dlen),
+        (e - dlen)..e,
         kind,
-    });
+    ));
     collect_children_inlines(node, mapper, line_index, Some((s + dlen, e - dlen)), out);
     mapper.search_cursor_byte = mapper.search_cursor_byte.max(e);
 }
@@ -492,16 +510,14 @@ unsafe fn emit_strikethrough(
     if e < s + 4 {
         return;
     }
-    out.push(SyntaxInline {
-        start_line: line_index.line_for_byte(s),
-        end_line: line_index.line_for_byte(e.saturating_sub(1)),
-        prefix_max_end_line: 0,
-        full_bytes: s..e,
-        open_bytes: s..(s + 2),
-        inner_bytes: (s + 2)..(e - 2),
-        close_bytes: (e - 2)..e,
-        kind: SyntaxInlineKind::Strikethrough,
-    });
+    out.push(SyntaxInline::new(
+        line_index,
+        s..e,
+        s..(s + 2),
+        (s + 2)..(e - 2),
+        (e - 2)..e,
+        SyntaxInlineKind::Strikethrough,
+    ));
     collect_children_inlines(node, mapper, line_index, Some((s + 2, e - 2)), out);
     mapper.search_cursor_byte = mapper.search_cursor_byte.max(e);
 }
@@ -526,12 +542,10 @@ unsafe fn emit_link_or_image(
         }
     }
 
-    let sl = cmark_node_get_start_line(node).max(0) as u32;
-    let sc = cmark_node_get_start_column(node).max(0) as u32;
     let el = max_descendant_end_line(node);
     let ec = cmark_node_get_end_column(node).max(0) as u32;
     let (Some(s), Some(e)) = (
-        mapper.col_to_start_byte(sl, sc),
+        resolve_link_open_byte(node, is_image, mapper),
         mapper.col_to_end_byte(el, ec),
     ) else {
         return;
@@ -586,18 +600,44 @@ unsafe fn emit_link_or_image(
     };
     out.insert(
         child_start_idx,
-        SyntaxInline {
-            start_line: line_index.line_for_byte(s),
-            end_line: line_index.line_for_byte(e.saturating_sub(1)),
-            prefix_max_end_line: 0,
-            full_bytes: s..e,
-            open_bytes: s..inner_start,
-            inner_bytes: inner_start..bracket_close,
-            close_bytes: bracket_close..e,
+        SyntaxInline::new(
+            line_index,
+            s..e,
+            s..inner_start,
+            inner_start..bracket_close,
+            bracket_close..e,
             kind,
-        },
+        ),
     );
     mapper.search_cursor_byte = mapper.search_cursor_byte.max(e);
+}
+
+unsafe fn resolve_link_open_byte(
+    node: *mut CmarkNode,
+    is_image: bool,
+    mapper: &BlockTextMapper<'_>,
+) -> Option<usize> {
+    let sc = cmark_node_get_start_column(node).max(0) as u32;
+    let cand_sl = min_descendant_start_line(node);
+    if cand_sl == 0 {
+        return None;
+    }
+    let marker: &[u8] = if is_image { b"![" } else { b"[" };
+    let min_ln = mapper.lines.first().map_or(cand_sl, |l| l.line_number);
+    let bytes = mapper.markdown.as_bytes();
+    let mut ln = cand_sl;
+    loop {
+        if let Some(sb) = mapper.col_to_start_byte(ln, sc) {
+            if sb >= mapper.search_cursor_byte && bytes.get(sb..sb + marker.len()) == Some(marker) {
+                return Some(sb);
+            }
+        }
+        if ln <= min_ln {
+            break;
+        }
+        ln -= 1;
+    }
+    mapper.col_to_start_byte(cand_sl, sc)
 }
 
 unsafe fn try_emit_anchor_image(
@@ -635,21 +675,19 @@ unsafe fn try_emit_anchor_image(
     let alt_end = alt_start + rel_close;
     let mut alt = String::new();
     collect_plain_text(first, &mut alt);
-    out.push(SyntaxInline {
-        start_line: line_index.line_for_byte(link_bytes.start),
-        end_line: line_index.line_for_byte(link_bytes.end.saturating_sub(1)),
-        prefix_max_end_line: 0,
-        full_bytes: link_bytes.clone(),
-        open_bytes: link_bytes.start..alt_start,
-        inner_bytes: alt_start..alt_end,
-        close_bytes: alt_end..link_bytes.end,
-        kind: SyntaxInlineKind::AnchorImage {
+    out.push(SyntaxInline::new(
+        line_index,
+        link_bytes.clone(),
+        link_bytes.start..alt_start,
+        alt_start..alt_end,
+        alt_end..link_bytes.end,
+        SyntaxInlineKind::AnchorImage {
             alt,
             image_url: cstr_string(cmark_node_get_url(first)),
             image_title: cstr_opt_nonempty(cmark_node_get_title(first)),
             link_url: link_url.to_string(),
         },
-    });
+    ));
     true
 }
 
@@ -708,18 +746,20 @@ unsafe fn try_resolve_autolink(
         let rel = haystack.find(plain_text)?;
         let s = search_from + rel;
         let e = s + plain_text.len();
-        return Some(SyntaxInline {
-            start_line: line_index.line_for_byte(s),
-            end_line: line_index.line_for_byte(e.saturating_sub(1)),
-            prefix_max_end_line: 0,
-            full_bytes: s..e,
-            open_bytes: s..s,
-            inner_bytes: s..e,
-            close_bytes: e..e,
-            kind: SyntaxInlineKind::BareAutolink {
+        let ln = line_index.line_for_byte(s);
+        if line_index.line(ln).is_some_and(|i| i.over_max_len) {
+            return None;
+        }
+        return Some(SyntaxInline::new(
+            line_index,
+            s..e,
+            s..s,
+            s..e,
+            e..e,
+            SyntaxInlineKind::BareAutolink {
                 url: url.to_string(),
             },
-        });
+        ));
     }
 
     let c_sl = cmark_node_get_start_line(first).max(0) as u32;
@@ -731,18 +771,16 @@ unsafe fn try_resolve_autolink(
         mapper.col_to_end_byte(c_el, c_ec),
     ) {
         if cs > 0 && bytes.get(cs - 1) == Some(&b'<') && bytes.get(ce) == Some(&b'>') {
-            return Some(SyntaxInline {
-                start_line: line_index.line_for_byte(cs - 1),
-                end_line: line_index.line_for_byte(ce),
-                prefix_max_end_line: 0,
-                full_bytes: (cs - 1)..(ce + 1),
-                open_bytes: (cs - 1)..cs,
-                inner_bytes: cs..ce,
-                close_bytes: ce..(ce + 1),
-                kind: SyntaxInlineKind::AngleAutolink {
+            return Some(SyntaxInline::new(
+                line_index,
+                (cs - 1)..(ce + 1),
+                (cs - 1)..cs,
+                cs..ce,
+                ce..(ce + 1),
+                SyntaxInlineKind::AngleAutolink {
                     url: url.to_string(),
                 },
-            });
+            ));
         }
     }
 
@@ -753,18 +791,16 @@ unsafe fn try_resolve_autolink(
             && bytes.get(s.wrapping_sub(1)) != Some(&b'[')
             && bytes.get(s.wrapping_sub(1)) != Some(&b'<')
         {
-            return Some(SyntaxInline {
-                start_line: line_index.line_for_byte(s),
-                end_line: line_index.line_for_byte(e.saturating_sub(1)),
-                prefix_max_end_line: 0,
-                full_bytes: s..e,
-                open_bytes: s..s,
-                inner_bytes: s..e,
-                close_bytes: e..e,
-                kind: SyntaxInlineKind::BareAutolink {
+            return Some(SyntaxInline::new(
+                line_index,
+                s..e,
+                s..s,
+                s..e,
+                e..e,
+                SyntaxInlineKind::BareAutolink {
                     url: url.to_string(),
                 },
-            });
+            ));
         }
     }
     None
@@ -808,16 +844,14 @@ unsafe fn try_consume_html_inline(
             } else {
                 HtmlInlineTagKind::Summary
             };
-            out.push(SyntaxInline {
-                start_line: line_index.line_for_byte(open_range.start),
-                end_line: line_index.line_for_byte(open_range.end.saturating_sub(1)),
-                prefix_max_end_line: 0,
-                full_bytes: open_range.clone(),
-                open_bytes: open_range.clone(),
-                inner_bytes: open_range.end..open_range.end,
-                close_bytes: open_range.end..open_range.end,
-                kind: SyntaxInlineKind::HtmlStandaloneFold { tag },
-            });
+            out.push(SyntaxInline::new(
+                line_index,
+                open_range.clone(),
+                open_range.clone(),
+                open_range.end..open_range.end,
+                open_range.end..open_range.end,
+                SyntaxInlineKind::HtmlStandaloneFold { tag },
+            ));
             mapper.search_cursor_byte = mapper.search_cursor_byte.max(open_range.end);
             return Some(cmark_node_next(node));
         }
@@ -833,16 +867,14 @@ unsafe fn try_consume_html_inline(
 
     match tag_name.as_str() {
         "br" => {
-            out.push(SyntaxInline {
-                start_line: line_index.line_for_byte(open_range.start),
-                end_line: line_index.line_for_byte(open_range.end.saturating_sub(1)),
-                prefix_max_end_line: 0,
-                full_bytes: open_range.clone(),
-                open_bytes: open_range.clone(),
-                inner_bytes: open_range.clone(),
-                close_bytes: open_range.end..open_range.end,
-                kind: SyntaxInlineKind::HtmlBr,
-            });
+            out.push(SyntaxInline::new(
+                line_index,
+                open_range.clone(),
+                open_range.clone(),
+                open_range.clone(),
+                open_range.end..open_range.end,
+                SyntaxInlineKind::HtmlBr,
+            ));
             mapper.search_cursor_byte = mapper.search_cursor_byte.max(open_range.end);
             Some(cmark_node_next(node))
         }
@@ -926,34 +958,55 @@ unsafe fn consume_html_media_inline(
     let raw_src =
         extract_xml_attr(attrs, "src").or_else(|| extract_xml_attr(inner_slice, "src"))?;
     let src = raw_src.replace("&amp;", "&");
+    let title = extract_xml_attr(attrs, "title").map(str::to_string);
     let alt = extract_xml_attr(attrs, "alt")
+        .or_else(|| extract_xml_attr(attrs, "title"))
+        .or_else(|| extract_xml_attr(attrs, "poster"))
         .map(str::to_string)
         .unwrap_or_default();
-    let title = extract_xml_attr(attrs, "title").map(str::to_string);
-    let width =
-        extract_xml_attr(attrs, "width").and_then(|w| w.trim_end_matches("px").parse::<u32>().ok());
-    let height = extract_xml_attr(attrs, "height")
-        .and_then(|h| h.trim_end_matches("px").parse::<u32>().ok());
+    let explicit_width = parse_css_px_f32(attrs, "width");
+    let explicit_height = parse_css_px_f32(attrs, "height");
+    let width = explicit_width.map(|w| w.round() as u32);
+    let height = explicit_height.map(|h| h.round() as u32);
     let full = open_range.start..full_end;
-    out.push(SyntaxInline {
-        start_line: line_index.line_for_byte(full.start),
-        end_line: line_index.line_for_byte(full.end.saturating_sub(1)),
-        prefix_max_end_line: 0,
-        full_bytes: full.clone(),
-        open_bytes: full.clone(),
-        inner_bytes: full.end..full.end,
-        close_bytes: full.end..full.end,
-        kind: SyntaxInlineKind::HtmlMedia {
-            is_video: tag_name == "video",
+    out.push(SyntaxInline::new(
+        line_index,
+        full.clone(),
+        full.clone(),
+        full.end..full.end,
+        full.end..full.end,
+        SyntaxInlineKind::HtmlMedia {
+            is_video: tag_name == "video" || is_video_src(&src),
             src,
             alt,
             title,
             width,
             height,
+            explicit_width,
+            explicit_height,
         },
-    });
+    ));
     mapper.search_cursor_byte = mapper.search_cursor_byte.max(full_end);
     Some(next_node)
+}
+
+fn parse_css_px_f32(attrs: &str, name: &str) -> Option<f32> {
+    let val = extract_xml_attr(attrs, name)?;
+    let num = val.replace("px", "");
+    let parsed = num.trim().parse::<f32>().ok()?;
+    (parsed > 0.0).then_some(parsed)
+}
+
+fn is_video_src(src: &str) -> bool {
+    let base = src
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(src)
+        .to_ascii_lowercase();
+    base.ends_with(".mp4")
+        || base.ends_with(".mov")
+        || base.ends_with(".webm")
+        || base.ends_with(".m4v")
 }
 
 unsafe fn consume_html_svg_inline(
@@ -968,20 +1021,18 @@ unsafe fn consume_html_svg_inline(
     let full = open_range.start..close_range.end;
     let raw_svg = mapper.markdown.get(full.clone())?;
     let (normalized_svg, width, height) = crate::mermaid::normalize_svg_markup(raw_svg)?;
-    out.push(SyntaxInline {
-        start_line: line_index.line_for_byte(full.start),
-        end_line: line_index.line_for_byte(full.end.saturating_sub(1)),
-        prefix_max_end_line: 0,
-        full_bytes: full.clone(),
-        open_bytes: full.clone(),
-        inner_bytes: full.end..full.end,
-        close_bytes: full.end..full.end,
-        kind: SyntaxInlineKind::HtmlSvg {
+    out.push(SyntaxInline::new(
+        line_index,
+        full.clone(),
+        full.clone(),
+        full.end..full.end,
+        full.end..full.end,
+        SyntaxInlineKind::HtmlSvg {
             normalized_svg,
             width,
             height,
         },
-    });
+    ));
     mapper.search_cursor_byte = mapper.search_cursor_byte.max(full.end);
     Some(cmark_node_next(close_node))
 }
@@ -1000,16 +1051,14 @@ unsafe fn consume_paired_html_inline(
     {
         let full = open_range.start..close_range.end;
         let inner = open_range.end..close_range.start;
-        out.push(SyntaxInline {
-            start_line: line_index.line_for_byte(full.start),
-            end_line: line_index.line_for_byte(full.end.saturating_sub(1)),
-            prefix_max_end_line: 0,
-            full_bytes: full,
-            open_bytes: open_range,
-            inner_bytes: inner,
-            close_bytes: close_range.clone(),
-            kind: SyntaxInlineKind::HtmlPaired { tag: inline_kind },
-        });
+        out.push(SyntaxInline::new(
+            line_index,
+            full,
+            open_range,
+            inner,
+            close_range.clone(),
+            SyntaxInlineKind::HtmlPaired { tag: inline_kind },
+        ));
         if inline_kind != HtmlInlineTagKind::Code {
             let mut sub = cmark_node_next(node);
             while !sub.is_null() && sub != close_node {
@@ -1032,16 +1081,14 @@ unsafe fn consume_paired_html_inline(
         HtmlInlineTagKind::Details | HtmlInlineTagKind::Summary
     )
     .then(|| {
-        out.push(SyntaxInline {
-            start_line: line_index.line_for_byte(open_range.start),
-            end_line: line_index.line_for_byte(open_range.end.saturating_sub(1)),
-            prefix_max_end_line: 0,
-            full_bytes: open_range.clone(),
-            open_bytes: open_range.clone(),
-            inner_bytes: open_range.end..open_range.end,
-            close_bytes: open_range.end..open_range.end,
-            kind: SyntaxInlineKind::HtmlStandaloneFold { tag: inline_kind },
-        });
+        out.push(SyntaxInline::new(
+            line_index,
+            open_range.clone(),
+            open_range.clone(),
+            open_range.end..open_range.end,
+            open_range.end..open_range.end,
+            SyntaxInlineKind::HtmlStandaloneFold { tag: inline_kind },
+        ));
         mapper.search_cursor_byte = mapper.search_cursor_byte.max(open_range.end);
         cmark_node_next(node)
     })

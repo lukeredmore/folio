@@ -6,6 +6,24 @@ use super::syntax::{SyntaxInline, SyntaxInlineKind, SyntaxWhitespaceKind, Syntax
 use super::tables::{inline_math_next_closers, try_match_dollar_span};
 use super::types::HtmlInlineTagKind;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProseLineKind {
+    Paragraph,
+    ListItem,
+    Blockquote(u8),
+    NonProse,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ProseLineSlice {
+    pub line_number: u32,
+    pub kind: ProseLineKind,
+    pub prose_bytes: Range<usize>,
+    pub content_bytes: Range<usize>,
+    pub line_bytes: Range<usize>,
+    pub over_max_len: bool,
+}
+
 const fn is_ascii_punctuation_byte(b: u8) -> bool {
     matches!(
         b,
@@ -47,12 +65,6 @@ fn ranges_overlap(a: &Range<usize>, b: &Range<usize>) -> bool {
     a.start < b.end && b.start < a.end
 }
 
-/// Runs Folio's inline post-passes (`$...$` Pandoc inline math, `==...==` highlight, and `\`
-/// ASCII punctuation escapes) on an inline-bearing block or table cell, enforcing exact precedence:
-/// - `Code`, `HtmlCode`, `AngleAutolink`, HTML tags, and explicit inline `(url)` link/image tails
-///   protect against `$...$`, `==...==`, and `\` escapes.
-/// - Valid `$...$` spans suppress any overlapping `cmark` `Link`, `Image`, `BareAutolink`,
-///   `Emphasis`, `Strong`, `StrongEmphasis`, `Strikethrough`, or `Html*` spans.
 pub(crate) fn run_inline_postpasses(
     markdown: &str,
     line_index: &LineIndex,
@@ -62,7 +74,7 @@ pub(crate) fn run_inline_postpasses(
     let math_exclusions = build_math_exclusion_ranges(block_inlines);
     let mut math_spans = Vec::new();
     for entry in entries {
-        if entry.content_end_byte <= entry.content_start_byte {
+        if entry.over_max_len || entry.content_end_byte <= entry.content_start_byte {
             continue;
         }
         scan_line_inline_math(
@@ -86,7 +98,7 @@ pub(crate) fn run_inline_postpasses(
     let post_exclusions = build_post_math_exclusion_ranges(block_inlines);
     let mut extra_inlines = Vec::new();
     for entry in entries {
-        if entry.content_end_byte <= entry.content_start_byte {
+        if entry.over_max_len || entry.content_end_byte <= entry.content_start_byte {
             continue;
         }
         scan_line_highlights_and_escapes(
@@ -218,19 +230,16 @@ fn scan_line_inline_math(
         if let Some(end) = try_match_dollar_span(&masked, i, &closers) {
             let abs_start = entry.content_start_byte + i;
             let abs_end = entry.content_start_byte + end;
-            let ln = line_index.line_for_byte(abs_start);
-            out.push(SyntaxInline {
-                start_line: ln,
-                end_line: ln,
-                prefix_max_end_line: 0,
-                full_bytes: abs_start..abs_end,
-                open_bytes: abs_start..(abs_start + 1),
-                inner_bytes: (abs_start + 1)..(abs_end - 1),
-                close_bytes: (abs_end - 1)..abs_end,
-                kind: SyntaxInlineKind::Math {
+            out.push(SyntaxInline::new(
+                line_index,
+                abs_start..abs_end,
+                abs_start..(abs_start + 1),
+                (abs_start + 1)..(abs_end - 1),
+                (abs_end - 1)..abs_end,
+                SyntaxInlineKind::Math {
                     latex: markdown[(abs_start + 1)..(abs_end - 1)].to_string(),
                 },
-            });
+            ));
             i = end;
             continue;
         }
@@ -261,19 +270,16 @@ fn scan_line_highlights_and_escapes(
     while i < masked.len() {
         if masked[i] == b'\\' && i + 1 < masked.len() && is_ascii_punctuation_byte(raw[i + 1]) {
             let abs_s = entry.content_start_byte + i;
-            let ln = line_index.line_for_byte(abs_s);
-            out.push(SyntaxInline {
-                start_line: ln,
-                end_line: ln,
-                prefix_max_end_line: 0,
-                full_bytes: abs_s..(abs_s + 2),
-                open_bytes: abs_s..(abs_s + 1),
-                inner_bytes: (abs_s + 1)..(abs_s + 2),
-                close_bytes: (abs_s + 2)..(abs_s + 2),
-                kind: SyntaxInlineKind::Escape {
+            out.push(SyntaxInline::new(
+                line_index,
+                abs_s..(abs_s + 2),
+                abs_s..(abs_s + 1),
+                (abs_s + 1)..(abs_s + 2),
+                (abs_s + 2)..(abs_s + 2),
+                SyntaxInlineKind::Escape {
                     escaped_char: raw[i + 1] as char,
                 },
-            });
+            ));
             i += 2;
             continue;
         }
@@ -291,17 +297,14 @@ fn scan_line_highlights_and_escapes(
                     let close_idx = i + 2 + close_rel;
                     let abs_s = entry.content_start_byte + i;
                     let abs_c = entry.content_start_byte + close_idx;
-                    let ln = line_index.line_for_byte(abs_s);
-                    out.push(SyntaxInline {
-                        start_line: ln,
-                        end_line: ln,
-                        prefix_max_end_line: 0,
-                        full_bytes: abs_s..(abs_c + 2),
-                        open_bytes: abs_s..(abs_s + 2),
-                        inner_bytes: (abs_s + 2)..abs_c,
-                        close_bytes: abs_c..(abs_c + 2),
-                        kind: SyntaxInlineKind::Highlight,
-                    });
+                    out.push(SyntaxInline::new(
+                        line_index,
+                        abs_s..(abs_c + 2),
+                        abs_s..(abs_s + 2),
+                        (abs_s + 2)..abs_c,
+                        abs_c..(abs_c + 2),
+                        SyntaxInlineKind::Highlight,
+                    ));
                     i += 2;
                     continue;
                 }
@@ -349,16 +352,8 @@ fn find_highlight_close(masked: &[u8], raw: &[u8], from: usize) -> HighlightClos
     HighlightClose::Exhausted
 }
 
-/// Collects soft/hard line breaks, joined continuation edge whitespace, and multi-space prose
-/// collapse spans on a `Paragraph`'s lines outside code, math, and HTML spans.
-pub(crate) fn collect_paragraph_whitespace(
-    markdown: &str,
-    line_index: &LineIndex,
-    entries: &[BlockLineMapEntry],
-    block_inlines: &[SyntaxInline],
-    out: &mut Vec<SyntaxWhitespaceSpan>,
-) {
-    let exclusions: Vec<Range<usize>> = block_inlines
+pub(crate) fn build_whitespace_exclusions(inlines: &[SyntaxInline]) -> Vec<Range<usize>> {
+    inlines
         .iter()
         .filter_map(|inl| match &inl.kind {
             SyntaxInlineKind::Code { .. }
@@ -370,57 +365,126 @@ pub(crate) fn collect_paragraph_whitespace(
             SyntaxInlineKind::HtmlPaired {
                 tag: HtmlInlineTagKind::Code,
             } => Some(inl.full_bytes.clone()),
-            SyntaxInlineKind::HtmlPaired { .. } => None,
             _ => None,
         })
-        .collect();
+        .collect()
+}
 
-    for (idx, entry) in entries.iter().enumerate() {
-        let Some(info) = line_index.line(entry.line_number) else {
-            continue;
-        };
-        let s = entry.content_start_byte;
-        let e = entry.content_end_byte;
-        if e > s {
-            collect_line_space_runs(
-                markdown.as_bytes(),
-                entry.line_number,
-                s,
-                e,
-                idx > 0,
-                &exclusions,
-                out,
-            );
-        }
-        if idx + 1 < entries.len() && info.byte_range.end > info.content_byte_range.end {
-            let trailing_spaces = markdown.as_bytes()[s..e]
-                .iter()
-                .rev()
-                .take_while(|&&b| b == b' ')
-                .count();
-            let kind = if trailing_spaces >= 2 {
-                SyntaxWhitespaceKind::HardLineBreak
-            } else {
-                SyntaxWhitespaceKind::SoftLineBreak
-            };
-            out.push(SyntaxWhitespaceSpan {
-                line_number: entry.line_number,
-                byte_range: info.content_byte_range.end..info.byte_range.end,
-                kind,
-            });
-        }
+const fn can_join_prose_lines(curr: ProseLineKind, next: ProseLineKind) -> bool {
+    match (curr, next) {
+        (ProseLineKind::Paragraph | ProseLineKind::ListItem, ProseLineKind::Paragraph) => true,
+        (ProseLineKind::Blockquote(a), ProseLineKind::Blockquote(b)) => a == b,
+        _ => false,
     }
 }
 
-fn collect_line_space_runs(
+fn ends_with_hard_line_break(line_text: &str) -> bool {
+    if line_text.ends_with("  ") {
+        return true;
+    }
+    let trailing_bs = line_text.bytes().rev().take_while(|&b| b == b'\\').count();
+    if trailing_bs % 2 == 1 {
+        return true;
+    }
+    let lower = line_text.trim().to_ascii_lowercase();
+    lower.ends_with("<br>") || lower.ends_with("<br/>") || lower.ends_with("<br />")
+}
+
+/// Collects soft/hard line breaks, joined-run edge spaces, and inactive prose whitespace
+/// collapse spans across a paragraph's lines.
+pub(crate) fn collect_paragraph_whitespace(
+    markdown: &str,
+    slices: &[ProseLineSlice],
+    block_inlines: &[SyntaxInline],
+    in_webview_html_block: bool,
+    out: &mut Vec<SyntaxWhitespaceSpan>,
+) {
+    if slices.is_empty() {
+        return;
+    }
+    let exclusions = build_whitespace_exclusions(block_inlines);
+    let bytes = markdown.as_bytes();
+    let mut joins_next = vec![false; slices.len()];
+
+    for i in 0..slices.len().saturating_sub(1) {
+        let cur = &slices[i];
+        let nxt = &slices[i + 1];
+        if cur.over_max_len || nxt.over_max_len || nxt.line_number != cur.line_number + 1 {
+            continue;
+        }
+        let has_lf = cur.line_bytes.end > cur.content_bytes.end
+            && bytes.get(cur.line_bytes.end - 1) == Some(&b'\n');
+        if !has_lf {
+            continue;
+        }
+        let line_text = &markdown[cur.content_bytes.clone()];
+        if can_join_prose_lines(cur.kind, nxt.kind) && !ends_with_hard_line_break(line_text) {
+            joins_next[i] = true;
+            out.push(SyntaxWhitespaceSpan {
+                line_number: cur.line_number,
+                in_webview_html_block,
+                byte_range: (cur.line_bytes.end - 1)..cur.line_bytes.end,
+                kind: SyntaxWhitespaceKind::SoftLineBreak,
+            });
+        } else if line_text.ends_with("  ") {
+            out.push(SyntaxWhitespaceSpan {
+                line_number: cur.line_number,
+                in_webview_html_block,
+                byte_range: cur.content_bytes.end..cur.line_bytes.end,
+                kind: SyntaxWhitespaceKind::HardLineBreak,
+            });
+        }
+    }
+
+    for (idx, slice) in slices.iter().enumerate() {
+        if slice.over_max_len || slice.prose_bytes.end <= slice.prose_bytes.start {
+            continue;
+        }
+        let joined_from_prev = idx > 0 && joins_next[idx - 1];
+        let joined_to_next = joins_next[idx];
+        collect_range_space_runs(
+            bytes,
+            slice.line_number,
+            slice.prose_bytes.clone(),
+            (joined_from_prev, joined_to_next, in_webview_html_block),
+            &exclusions,
+            out,
+        );
+    }
+}
+
+pub(crate) fn collect_single_range_inactive_whitespace(
+    markdown: &str,
+    line_number: u32,
+    range: Range<usize>,
+    inlines: &[SyntaxInline],
+    in_webview_html_block: bool,
+    out: &mut Vec<SyntaxWhitespaceSpan>,
+) {
+    if range.end <= range.start {
+        return;
+    }
+    let exclusions = build_whitespace_exclusions(inlines);
+    collect_range_space_runs(
+        markdown.as_bytes(),
+        line_number,
+        range,
+        (false, false, in_webview_html_block),
+        &exclusions,
+        out,
+    );
+}
+
+fn collect_range_space_runs(
     bytes: &[u8],
     line_number: u32,
-    s: usize,
-    e: usize,
-    is_continuation: bool,
+    range: Range<usize>,
+    flags: (bool, bool, bool),
     exclusions: &[Range<usize>],
     out: &mut Vec<SyntaxWhitespaceSpan>,
 ) {
+    let (joined_from_prev, joined_to_next, in_webview_html_block) = flags;
+    let (s, e) = (range.start, range.end);
     let mut i = s;
     while i < e {
         if !matches!(bytes[i], b' ' | b'\t') {
@@ -435,21 +499,24 @@ fn collect_line_space_runs(
         if exclusions.iter().any(|ex| ranges_overlap(&run, ex)) {
             continue;
         }
-        if run_start == s && is_continuation {
+        if (run_start == s && joined_from_prev) || (i == e && joined_to_next) {
             out.push(SyntaxWhitespaceSpan {
                 line_number,
+                in_webview_html_block,
                 byte_range: run,
                 kind: SyntaxWhitespaceKind::JoinedContinuationEdge,
             });
         } else if run_start == s || i == e {
             out.push(SyntaxWhitespaceSpan {
                 line_number,
+                in_webview_html_block,
                 byte_range: run,
                 kind: SyntaxWhitespaceKind::InactiveProseCollapse,
             });
         } else if i - run_start >= 2 {
             out.push(SyntaxWhitespaceSpan {
                 line_number,
+                in_webview_html_block,
                 byte_range: (run_start + 1)..i,
                 kind: SyntaxWhitespaceKind::InactiveProseCollapse,
             });

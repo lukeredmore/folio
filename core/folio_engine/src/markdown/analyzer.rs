@@ -1,5 +1,5 @@
 use super::cst_parser::parse_markdown_syntax;
-use super::line_index::{LineIndex, DEFAULT_MAX_STYLED_LINE_UTF16_LEN};
+use super::line_index::LineIndex;
 use super::syntax::{
     MarkdownSyntaxDocument, SyntaxBlock, SyntaxBlockKind, SyntaxInline, SyntaxInlineKind,
     SyntaxSubLine,
@@ -116,7 +116,7 @@ pub fn analyze_markdown_document_with_options(
         return MarkdownAnalysis::default();
     }
 
-    let doc = parse_markdown_syntax(text, source_code_mode, DEFAULT_MAX_STYLED_LINE_UTF16_LEN);
+    let doc = parse_markdown_syntax(text, source_code_mode, 0);
     let mut out = MarkdownAnalysis::default();
 
     if source_code_mode {
@@ -143,10 +143,14 @@ pub fn analyze_markdown_document_with_options(
     );
 
     for block in &doc.blocks {
-        project_block(block, &ctx, &mut out);
+        if !block.in_webview_html_block {
+            project_block(block, &ctx, &mut out);
+        }
     }
     for inline in &doc.inlines {
-        project_inline(inline, &ctx, &mut out);
+        if !inline.in_webview_html_block {
+            project_inline(inline, &ctx, &mut out);
+        }
     }
 
     finalize_analysis(text, &mut out);
@@ -161,7 +165,7 @@ fn project_block(block: &SyntaxBlock, ctx: &ProjectionCtx<'_>, out: &mut Markdow
         SyntaxBlockKind::FencedCode { .. } => project_fenced_code_block(block, ctx, out),
         SyntaxBlockKind::DisplayMath { .. } => project_display_math_block(block, ctx, out),
         SyntaxBlockKind::RawSvgBlock {
-            normalized_svg,
+            normalized_svg: Some(normalized_svg),
             width,
             height,
             ..
@@ -211,7 +215,12 @@ fn project_block(block: &SyntaxBlock, ctx: &ProjectionCtx<'_>, out: &mut Markdow
                 is_active: active,
             });
         }
-        SyntaxBlockKind::Table { rows, .. } => {
+        SyntaxBlockKind::Table {
+            is_tentative_single_row,
+            has_closing_pipe,
+            rows,
+            ..
+        } if !*is_tentative_single_row || *has_closing_pipe => {
             for row in rows {
                 out.block_decorations.push(MarkdownBlockDecoration {
                     byte_range: row.line_bytes.clone(),
@@ -438,6 +447,7 @@ fn project_display_math_block(
         open_delim_bytes,
         close_delim_bytes,
         latex,
+        ..
     } = &block.kind
     else {
         return;
