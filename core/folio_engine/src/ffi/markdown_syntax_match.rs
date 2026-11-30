@@ -1,5 +1,6 @@
 use std::slice;
 
+use super::ffi_catch_unwind;
 use super::markdown_syntax_ffi::{
     OTMarkdownBlockRecord, OTMarkdownInlineRecord, OTMarkdownLineRegion, OTMarkdownParagraphSpan,
     OTMarkdownSubLine, OTMarkdownSyntaxResult, OTMarkdownTableCell, OTMarkdownTableRow,
@@ -110,23 +111,25 @@ pub unsafe extern "C" fn ot_engine_markdown_matches_outside_regions(
     old_boundary_utf16: u32,
     old_boundary_line: u32,
 ) -> bool {
-    if old_syntax.is_null() || new_syntax.is_null() || (region_count > 0 && regions.is_null()) {
-        return false;
-    }
-    let reg_slice = raw_slice(regions, region_count);
-    let old_s = SyntaxSlices::from_result(&*old_syntax);
-    let new_s = SyntaxSlices::from_result(&*new_syntax);
-    let shift = ShiftSpec {
-        utf16_delta: utf16_delta_after_edit,
-        line_delta: line_delta_after_edit,
-        old_boundary_utf16,
-        old_boundary_line,
-    };
+    ffi_catch_unwind(false, || {
+        if old_syntax.is_null() || new_syntax.is_null() || (region_count > 0 && regions.is_null()) {
+            return false;
+        }
+        let reg_slice = raw_slice(regions, region_count);
+        let old_s = SyntaxSlices::from_result(&*old_syntax);
+        let new_s = SyntaxSlices::from_result(&*new_syntax);
+        let shift = ShiftSpec {
+            utf16_delta: utf16_delta_after_edit,
+            line_delta: line_delta_after_edit,
+            old_boundary_utf16,
+            old_boundary_line,
+        };
 
-    paragraphs_match(&old_s, &new_s, reg_slice, shift)
-        && blocks_match(&old_s, &new_s, reg_slice, shift)
-        && inlines_match(&old_s, &new_s, reg_slice, shift)
-        && whitespace_match(&old_s, &new_s, reg_slice, shift)
+        paragraphs_match(&old_s, &new_s, reg_slice, shift)
+            && blocks_match(&old_s, &new_s, reg_slice, shift)
+            && inlines_match(&old_s, &new_s, reg_slice, shift)
+            && whitespace_match(&old_s, &new_s, reg_slice, shift)
+    })
 }
 
 fn is_outside(
@@ -284,8 +287,8 @@ fn subline_children_eq(
     let n_start = nb.child_first as usize;
     let count = ob.child_count as usize;
     let (Some(o_subs), Some(n_subs)) = (
-        old_s.sub_lines.get(o_start..o_start + count),
-        new_s.sub_lines.get(n_start..n_start + count),
+        old_s.sub_lines.get(o_start..o_start.saturating_add(count)),
+        new_s.sub_lines.get(n_start..n_start.saturating_add(count)),
     ) else {
         return false;
     };
@@ -309,8 +312,8 @@ fn table_children_eq(
     let n_start = nb.child_first as usize;
     let count = ob.child_count as usize;
     let (Some(o_rows), Some(n_rows)) = (
-        old_s.table_rows.get(o_start..o_start + count),
-        new_s.table_rows.get(n_start..n_start + count),
+        old_s.table_rows.get(o_start..o_start.saturating_add(count)),
+        new_s.table_rows.get(n_start..n_start.saturating_add(count)),
     ) else {
         return false;
     };
@@ -331,8 +334,8 @@ fn table_children_eq(
             orow.cell_count as usize,
         );
         let (Some(o_cells), Some(n_cells)) = (
-            old_s.table_cells.get(oc_s..oc_s + cc),
-            new_s.table_cells.get(nc_s..nc_s + cc),
+            old_s.table_cells.get(oc_s..oc_s.saturating_add(cc)),
+            new_s.table_cells.get(nc_s..nc_s.saturating_add(cc)),
         ) else {
             return false;
         };

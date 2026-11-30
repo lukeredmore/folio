@@ -305,3 +305,445 @@ fn test_document_stats_utf8_and_utf16_streaming_parity() {
     assert_eq!(s_u8.selected_characters, 8);
     assert_eq!(s_u8.selected_words, 1);
 }
+
+#[test]
+fn test_ffi_catch_unwind_recovers_literal_formatted_and_opaque_panics() {
+    use folio_engine::ffi::{
+        ffi_catch_unwind, ot_engine_free_cursor_edit, ot_engine_free_latex_line_classification,
+        ot_engine_free_macro_template_analysis, ot_engine_free_newline_action,
+        ot_engine_free_normalized_display_math, ot_engine_free_paragraph_reflow,
+        ot_engine_free_span_edit, OTCursorEditResult, OTLatexLineClassification,
+        OTMacroTemplateAnalysis, OTNewlineAction, OTNormalizedDisplayMath, OTParagraphReflow,
+        OTSpanEditResult,
+    };
+    use std::ptr;
+
+    assert_eq!(ffi_catch_unwind(0_usize, || 99_usize), 99_usize);
+
+    let literal_fallback: *mut u8 = ffi_catch_unwind(ptr::null_mut(), || {
+        panic!("deliberate literal panic across FFI guard");
+    });
+    assert!(literal_fallback.is_null());
+
+    let formatted_code = 42_u32;
+    let formatted_fallback = ffi_catch_unwind(-1_i32, || {
+        panic!("deliberate formatted panic {formatted_code}");
+    });
+    assert_eq!(formatted_fallback, -1);
+
+    let opaque_fallback = ffi_catch_unwind(7_u64, || {
+        std::panic::panic_any(1337_u32);
+    });
+    assert_eq!(opaque_fallback, 7);
+
+    let span_fallback = ffi_catch_unwind(
+        OTSpanEditResult {
+            replacement: ptr::null_mut(),
+            replace_loc: 0,
+            replace_len: 0,
+            select_loc: 0,
+            select_len: 0,
+        },
+        || panic!("span edit panic {}", 1),
+    );
+    assert!(span_fallback.replacement.is_null());
+
+    unsafe {
+        ot_engine_free_span_edit(span_fallback);
+        ot_engine_free_cursor_edit(OTCursorEditResult {
+            text: ptr::null_mut(),
+            cursor_byte: 0,
+        });
+        ot_engine_free_newline_action(OTNewlineAction {
+            kind: 0,
+            prefix: ptr::null_mut(),
+        });
+        ot_engine_free_paragraph_reflow(OTParagraphReflow {
+            found: false,
+            start_line: 0,
+            end_line: 0,
+            replacement: ptr::null_mut(),
+        });
+        ot_engine_free_latex_line_classification(OTLatexLineClassification {
+            kind: 0,
+            has_opt_arg: false,
+            open_loc: 0,
+            open_len: 0,
+            opt_loc: 0,
+            opt_len: 0,
+            space_loc: 0,
+            space_len: 0,
+            body_loc: 0,
+            body_len: 0,
+            close_loc: 0,
+            close_len: 0,
+            cmd: ptr::null_mut(),
+            opt_arg: ptr::null_mut(),
+            arg1: ptr::null_mut(),
+        });
+        ot_engine_free_macro_template_analysis(OTMacroTemplateAnalysis {
+            shows_body: true,
+            heading_level: 0,
+            color_name: ptr::null_mut(),
+            prefix_label: ptr::null_mut(),
+            vspace_args: ptr::null_mut(),
+        });
+        ot_engine_free_normalized_display_math(OTNormalizedDisplayMath {
+            cleaned_latex: ptr::null_mut(),
+            explicit_tag: ptr::null_mut(),
+        });
+    }
+}
+
+#[test]
+fn test_ffi_null_pointers_and_free_functions_handle_fallbacks() {
+    use folio_engine::ffi::{
+        ot_engine_analyze_macro_template, ot_engine_apply_newline_at_cursor,
+        ot_engine_classify_latex_line, ot_engine_compute_stats, ot_engine_edit_newline_utf16,
+        ot_engine_free_bibtex, ot_engine_free_cursor_edit, ot_engine_free_latex_directives,
+        ot_engine_free_latex_inlines, ot_engine_free_latex_line_classification,
+        ot_engine_free_macro_template_analysis, ot_engine_free_math_layout,
+        ot_engine_free_mermaid_result, ot_engine_free_newline_action,
+        ot_engine_free_normalized_display_math, ot_engine_free_paragraph_reflow,
+        ot_engine_free_span_edit, ot_engine_free_string, ot_engine_language_accent_color,
+        ot_engine_layout_latex, ot_engine_newline_continuation, ot_engine_normalize_display_math,
+        ot_engine_normalize_svg, ot_engine_parse_bibtex, ot_engine_plain_text_latex,
+        ot_engine_reflow_markdown, ot_engine_reflow_paragraph_at_line,
+        ot_engine_render_markdown_html, ot_engine_render_mermaid_svg,
+        ot_engine_scan_latex_directives, ot_engine_scan_latex_inlines, ot_engine_theme_metrics,
+    };
+    use std::ptr;
+
+    let metrics = ot_engine_theme_metrics(999, true);
+    assert!(metrics.is_dark);
+    assert!(metrics.base_font_size > 0.0);
+
+    unsafe {
+        let stats = ot_engine_compute_stats(ptr::null(), true, 10, 20);
+        assert_eq!(stats.words, 0);
+        assert_eq!(stats.lines, 1);
+
+        let accent = ot_engine_language_accent_color(ptr::null(), false);
+        assert!(accent.a > 0.0);
+
+        let mermaid = ot_engine_render_mermaid_svg(ptr::null(), false);
+        assert!(!mermaid.is_null());
+        ot_engine_free_mermaid_result(mermaid);
+        ot_engine_free_mermaid_result(ptr::null_mut());
+
+        assert!(ot_engine_normalize_svg(ptr::null()).is_null());
+
+        let html = ot_engine_render_markdown_html(ptr::null(), ptr::null());
+        ot_engine_free_string(html);
+        ot_engine_free_string(ptr::null_mut());
+
+        let math = ot_engine_layout_latex(ptr::null(), 16.0, true);
+        ot_engine_free_math_layout(math);
+        ot_engine_free_math_layout(ptr::null_mut());
+
+        ot_engine_free_string(ot_engine_plain_text_latex(ptr::null()));
+        ot_engine_free_newline_action(ot_engine_newline_continuation(ptr::null()));
+        ot_engine_free_cursor_edit(ot_engine_apply_newline_at_cursor(ptr::null(), 0));
+        ot_engine_free_span_edit(ot_engine_edit_newline_utf16(ptr::null(), 0, 0));
+        ot_engine_free_paragraph_reflow(ot_engine_reflow_paragraph_at_line(ptr::null(), 1, 80));
+        ot_engine_free_string(ot_engine_reflow_markdown(ptr::null(), 80));
+
+        let inlines = ot_engine_scan_latex_inlines(ptr::null());
+        ot_engine_free_latex_inlines(inlines);
+        ot_engine_free_latex_inlines(ptr::null_mut());
+
+        let directives = ot_engine_scan_latex_directives(ptr::null(), true);
+        ot_engine_free_latex_directives(directives);
+        ot_engine_free_latex_directives(ptr::null_mut());
+
+        ot_engine_free_latex_line_classification(ot_engine_classify_latex_line(ptr::null()));
+        ot_engine_free_macro_template_analysis(ot_engine_analyze_macro_template(
+            ptr::null(),
+            ptr::null(),
+        ));
+        ot_engine_free_normalized_display_math(ot_engine_normalize_display_math(
+            ptr::null(),
+            ptr::null(),
+        ));
+
+        let bib = ot_engine_parse_bibtex(ptr::null());
+        ot_engine_free_bibtex(bib);
+        ot_engine_free_bibtex(ptr::null_mut());
+    }
+}
+
+#[test]
+fn test_ffi_markdown_syntax_null_and_invalid_utf8() {
+    use folio_engine::ffi::{
+        ot_engine_free_markdown_syntax, ot_engine_has_markdown_block_context_syntax,
+        ot_engine_markdown_matches_outside_regions, ot_engine_parse_markdown_syntax,
+    };
+    use std::os::raw::c_char;
+    use std::ptr;
+
+    let invalid_utf8: &[u8] = b"\xff\xfehello\x80world\0";
+    let bad_ptr = invalid_utf8.as_ptr().cast::<c_char>();
+
+    unsafe {
+        let syntax = ot_engine_parse_markdown_syntax(ptr::null(), false, 4096);
+        assert!(!syntax.is_null());
+        assert!(!ot_engine_markdown_matches_outside_regions(
+            ptr::null(),
+            syntax,
+            ptr::null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+        ));
+        assert!(!ot_engine_markdown_matches_outside_regions(
+            syntax,
+            ptr::null(),
+            ptr::null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+        ));
+        assert!(!ot_engine_markdown_matches_outside_regions(
+            syntax,
+            syntax,
+            ptr::null(),
+            2,
+            0,
+            0,
+            0,
+            0,
+        ));
+        assert!(ot_engine_markdown_matches_outside_regions(
+            syntax,
+            syntax,
+            ptr::null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+        ));
+        ot_engine_free_markdown_syntax(syntax);
+        ot_engine_free_markdown_syntax(ptr::null_mut());
+
+        assert!(!ot_engine_has_markdown_block_context_syntax(
+            ptr::null(),
+            true
+        ));
+        assert!(!ot_engine_has_markdown_block_context_syntax(bad_ptr, true));
+        assert!(!ot_engine_has_markdown_block_context_syntax(bad_ptr, false));
+        ot_engine_free_markdown_syntax(ot_engine_parse_markdown_syntax(bad_ptr, false, 4096));
+        ot_engine_free_markdown_syntax(ot_engine_parse_markdown_syntax(bad_ptr, true, 0));
+    }
+}
+
+#[test]
+fn test_ffi_markdown_syntax_oob_regions_and_corrupt_slices() {
+    use folio_engine::ffi::{
+        ot_engine_free_markdown_syntax, ot_engine_markdown_matches_outside_regions,
+        ot_engine_parse_markdown_syntax, OTMarkdownLineRegion, OTStringSlice,
+    };
+    use std::ffi::CString;
+    use std::ptr;
+
+    let doc = CString::new("🦀 café\n- [ ] 🚀 task\n\n| a | b |\n|---|---|\n| 🦀 | 🚀 |").unwrap();
+
+    unsafe {
+        let syn_zero = ot_engine_parse_markdown_syntax(doc.as_ptr(), false, 0);
+        let syn_max = ot_engine_parse_markdown_syntax(doc.as_ptr(), true, u32::MAX);
+        let oob_regions = [
+            OTMarkdownLineRegion {
+                old_start_line: 0,
+                old_end_line: 0,
+                new_start_line: u32::MAX,
+                new_end_line: u32::MAX,
+            },
+            OTMarkdownLineRegion {
+                old_start_line: u32::MAX,
+                old_end_line: u32::MAX,
+                new_start_line: 0,
+                new_end_line: u32::MAX,
+            },
+        ];
+        let _ = ot_engine_markdown_matches_outside_regions(
+            syn_zero,
+            syn_max,
+            oob_regions.as_ptr(),
+            oob_regions.len(),
+            i32::MIN,
+            i32::MIN,
+            0,
+            0,
+        );
+        let _ = ot_engine_markdown_matches_outside_regions(
+            syn_max,
+            syn_max,
+            oob_regions.as_ptr(),
+            oob_regions.len(),
+            i32::MAX,
+            i32::MAX,
+            u32::MAX,
+            u32::MAX,
+        );
+
+        let syn_mut = ot_engine_parse_markdown_syntax(doc.as_ptr(), false, 4096);
+        assert!(!syn_mut.is_null());
+        if (*syn_mut).block_count > 0 && !(*syn_mut).blocks.is_null() {
+            let first_blk = &mut *(*syn_mut).blocks;
+            first_blk.child_first = u32::MAX;
+            first_blk.child_count = u32::MAX;
+            first_blk.primary_text = OTStringSlice {
+                offset: u32::MAX,
+                len: u32::MAX,
+            };
+        }
+        assert!(!ot_engine_markdown_matches_outside_regions(
+            syn_mut,
+            syn_max,
+            ptr::null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+        ));
+
+        ot_engine_free_markdown_syntax(syn_mut);
+        ot_engine_free_markdown_syntax(syn_zero);
+        ot_engine_free_markdown_syntax(syn_max);
+    }
+}
+
+#[test]
+fn test_ffi_out_of_bounds_offsets_on_unicode_edits() {
+    use folio_engine::ffi::{
+        ot_engine_apply_newline_at_cursor, ot_engine_compute_stats,
+        ot_engine_edit_heading_level_utf16, ot_engine_edit_heading_level_utf8,
+        ot_engine_edit_newline_utf16, ot_engine_edit_newline_utf8,
+        ot_engine_edit_symmetric_delimiter_utf16, ot_engine_edit_symmetric_delimiter_utf8,
+        ot_engine_edit_task_checkbox_utf16, ot_engine_edit_task_checkbox_utf8,
+        ot_engine_free_cursor_edit, ot_engine_free_paragraph_reflow, ot_engine_free_span_edit,
+        ot_engine_reflow_paragraph_at_line, ot_engine_set_heading_level_at_cursor,
+        ot_engine_toggle_symmetric_delimiter, ot_engine_toggle_task_checkbox_at_cursor,
+    };
+    use std::ffi::CString;
+
+    let doc = CString::new("🦀 café\n- [ ] 🚀 task").unwrap();
+    let delim = CString::new("**").unwrap();
+    let doc_ptr = doc.as_ptr();
+    let delim_ptr = delim.as_ptr();
+
+    unsafe {
+        let stats_oob = ot_engine_compute_stats(doc_ptr, true, usize::MAX, usize::MAX);
+        assert_eq!(stats_oob.selected_words, 0);
+        assert_eq!(stats_oob.selected_characters, 0);
+
+        let stats_mid_surrogate = ot_engine_compute_stats(doc_ptr, true, 1, 2);
+        assert_eq!(stats_mid_surrogate.words, 2);
+        assert_eq!(stats_mid_surrogate.selected_words, 0);
+
+        for bad_offset in [1_usize, 2, 3, 7, 999, usize::MAX] {
+            ot_engine_free_cursor_edit(ot_engine_apply_newline_at_cursor(doc_ptr, bad_offset));
+            ot_engine_free_cursor_edit(ot_engine_toggle_symmetric_delimiter(
+                doc_ptr, bad_offset, delim_ptr,
+            ));
+            ot_engine_free_cursor_edit(ot_engine_set_heading_level_at_cursor(
+                doc_ptr, bad_offset, 99,
+            ));
+            ot_engine_free_cursor_edit(ot_engine_toggle_task_checkbox_at_cursor(
+                doc_ptr, bad_offset,
+            ));
+
+            ot_engine_free_span_edit(ot_engine_edit_newline_utf8(doc_ptr, bad_offset, usize::MAX));
+            ot_engine_free_span_edit(ot_engine_edit_symmetric_delimiter_utf8(
+                doc_ptr, bad_offset, 3, delim_ptr,
+            ));
+            ot_engine_free_span_edit(ot_engine_edit_heading_level_utf8(
+                doc_ptr,
+                bad_offset,
+                usize::MAX,
+                250,
+                true,
+            ));
+            ot_engine_free_span_edit(ot_engine_edit_task_checkbox_utf8(
+                doc_ptr,
+                bad_offset,
+                usize::MAX,
+            ));
+
+            ot_engine_free_span_edit(ot_engine_edit_newline_utf16(
+                doc_ptr,
+                bad_offset,
+                usize::MAX,
+            ));
+            ot_engine_free_span_edit(ot_engine_edit_symmetric_delimiter_utf16(
+                doc_ptr, bad_offset, 1, delim_ptr,
+            ));
+            ot_engine_free_span_edit(ot_engine_edit_heading_level_utf16(
+                doc_ptr,
+                bad_offset,
+                usize::MAX,
+                0,
+                false,
+            ));
+            ot_engine_free_span_edit(ot_engine_edit_task_checkbox_utf16(
+                doc_ptr,
+                bad_offset,
+                usize::MAX,
+            ));
+        }
+
+        let reflow_oob = ot_engine_reflow_paragraph_at_line(doc_ptr, u32::MAX, 0);
+        assert!(!reflow_oob.found);
+        ot_engine_free_paragraph_reflow(reflow_oob);
+    }
+}
+
+#[test]
+fn test_ffi_malformed_invalid_utf8_inputs_do_not_panic_or_leak() {
+    use folio_engine::ffi::{
+        ot_engine_analyze_macro_template, ot_engine_classify_latex_line, ot_engine_compute_stats,
+        ot_engine_edit_symmetric_delimiter_utf16, ot_engine_free_bibtex,
+        ot_engine_free_latex_directives, ot_engine_free_latex_inlines,
+        ot_engine_free_latex_line_classification, ot_engine_free_macro_template_analysis,
+        ot_engine_free_math_layout, ot_engine_free_mermaid_result, ot_engine_free_newline_action,
+        ot_engine_free_normalized_display_math, ot_engine_free_span_edit, ot_engine_free_string,
+        ot_engine_language_accent_color, ot_engine_layout_latex, ot_engine_newline_continuation,
+        ot_engine_normalize_display_math, ot_engine_normalize_svg, ot_engine_parse_bibtex,
+        ot_engine_plain_text_latex, ot_engine_reflow_markdown, ot_engine_render_markdown_html,
+        ot_engine_render_mermaid_svg, ot_engine_scan_latex_directives,
+        ot_engine_scan_latex_inlines,
+    };
+    use std::os::raw::c_char;
+
+    let invalid_utf8: &[u8] = b"\xff\xfehello\x80world\0";
+    let bad_ptr = invalid_utf8.as_ptr().cast::<c_char>();
+
+    unsafe {
+        let stats = ot_engine_compute_stats(bad_ptr, true, 0, 5);
+        assert!(stats.lines >= 1);
+        let _ = ot_engine_language_accent_color(bad_ptr, true);
+
+        ot_engine_free_mermaid_result(ot_engine_render_mermaid_svg(bad_ptr, true));
+        ot_engine_free_mermaid_result(ot_engine_normalize_svg(bad_ptr));
+        ot_engine_free_string(ot_engine_render_markdown_html(bad_ptr, bad_ptr));
+        ot_engine_free_math_layout(ot_engine_layout_latex(bad_ptr, -12.0, false));
+        ot_engine_free_string(ot_engine_plain_text_latex(bad_ptr));
+        ot_engine_free_newline_action(ot_engine_newline_continuation(bad_ptr));
+        ot_engine_free_span_edit(ot_engine_edit_symmetric_delimiter_utf16(
+            bad_ptr, 0, 5, bad_ptr,
+        ));
+        ot_engine_free_string(ot_engine_reflow_markdown(bad_ptr, 0));
+
+        ot_engine_free_latex_inlines(ot_engine_scan_latex_inlines(bad_ptr));
+        ot_engine_free_latex_directives(ot_engine_scan_latex_directives(bad_ptr, true));
+        ot_engine_free_latex_line_classification(ot_engine_classify_latex_line(bad_ptr));
+        ot_engine_free_macro_template_analysis(ot_engine_analyze_macro_template(bad_ptr, bad_ptr));
+        ot_engine_free_normalized_display_math(ot_engine_normalize_display_math(bad_ptr, bad_ptr));
+        ot_engine_free_bibtex(ot_engine_parse_bibtex(bad_ptr));
+    }
+}

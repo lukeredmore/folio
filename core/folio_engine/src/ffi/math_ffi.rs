@@ -2,6 +2,7 @@ use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::ptr;
 
+use super::ffi_catch_unwind;
 use crate::math::{layout_latex, plain_text_summary, MathDrawPrimitive};
 
 #[repr(C)]
@@ -76,32 +77,34 @@ pub unsafe extern "C" fn ot_engine_layout_latex(
     base_font_size: f64,
     is_display_style: bool,
 ) -> *mut OTMathLayoutResult {
-    let latex = if latex_utf8.is_null() {
-        ""
-    } else {
-        CStr::from_ptr(latex_utf8).to_str().unwrap_or("")
-    };
+    ffi_catch_unwind(ptr::null_mut(), || {
+        let latex = if latex_utf8.is_null() {
+            ""
+        } else {
+            CStr::from_ptr(latex_utf8).to_str().unwrap_or("")
+        };
 
-    let plan = layout_latex(latex, base_font_size, is_display_style);
-    let cmds: Vec<OTMathDrawCmd> = plan
-        .primitives
-        .into_iter()
-        .map(map_primitive_to_cmd)
-        .collect();
+        let plan = layout_latex(latex, base_font_size, is_display_style);
+        let cmds: Vec<OTMathDrawCmd> = plan
+            .primitives
+            .into_iter()
+            .map(map_primitive_to_cmd)
+            .collect();
 
-    let mut boxed_cmds = cmds.into_boxed_slice();
-    let cmd_ptr = boxed_cmds.as_mut_ptr();
-    let cmd_count = boxed_cmds.len();
-    std::mem::forget(boxed_cmds);
+        let mut boxed_cmds = cmds.into_boxed_slice();
+        let cmd_ptr = boxed_cmds.as_mut_ptr();
+        let cmd_count = boxed_cmds.len();
+        std::mem::forget(boxed_cmds);
 
-    let result = Box::new(OTMathLayoutResult {
-        width: plan.width,
-        ascent: plan.ascent,
-        descent: plan.descent,
-        commands: cmd_ptr,
-        command_count: cmd_count,
-    });
-    Box::into_raw(result)
+        let result = Box::new(OTMathLayoutResult {
+            width: plan.width,
+            ascent: plan.ascent,
+            descent: plan.descent,
+            commands: cmd_ptr,
+            command_count: cmd_count,
+        });
+        Box::into_raw(result)
+    })
 }
 
 /// Frees a math layout result returned by `ot_engine_layout_latex`.
@@ -110,19 +113,21 @@ pub unsafe extern "C" fn ot_engine_layout_latex(
 /// `result` must be null or a pointer returned by `ot_engine_layout_latex`.
 #[no_mangle]
 pub unsafe extern "C" fn ot_engine_free_math_layout(result: *mut OTMathLayoutResult) {
-    if result.is_null() {
-        return;
-    }
-    let res = Box::from_raw(result);
-    if !res.commands.is_null() && res.command_count > 0 {
-        let slice = std::slice::from_raw_parts_mut(res.commands, res.command_count);
-        for cmd in slice.iter_mut() {
-            if !cmd.text.is_null() {
-                let _ = CString::from_raw(cmd.text);
-            }
+    ffi_catch_unwind((), || {
+        if result.is_null() {
+            return;
         }
-        let _ = Box::from_raw(slice as *mut [OTMathDrawCmd]);
-    }
+        let res = Box::from_raw(result);
+        if !res.commands.is_null() && res.command_count > 0 {
+            let slice = std::slice::from_raw_parts_mut(res.commands, res.command_count);
+            for cmd in slice.iter_mut() {
+                if !cmd.text.is_null() {
+                    let _ = CString::from_raw(cmd.text);
+                }
+            }
+            let _ = Box::from_raw(slice as *mut [OTMathDrawCmd]);
+        }
+    });
 }
 
 /// Converts a LaTeX math expression into a readable Unicode summary string.
@@ -131,11 +136,13 @@ pub unsafe extern "C" fn ot_engine_free_math_layout(result: *mut OTMathLayoutRes
 /// `latex_utf8` must be null or a valid null-terminated UTF-8 C string.
 #[no_mangle]
 pub unsafe extern "C" fn ot_engine_plain_text_latex(latex_utf8: *const c_char) -> *mut c_char {
-    let latex = if latex_utf8.is_null() {
-        ""
-    } else {
-        CStr::from_ptr(latex_utf8).to_str().unwrap_or("")
-    };
-    let summary = plain_text_summary(latex);
-    CString::new(summary).unwrap_or_default().into_raw()
+    ffi_catch_unwind(ptr::null_mut(), || {
+        let latex = if latex_utf8.is_null() {
+            ""
+        } else {
+            CStr::from_ptr(latex_utf8).to_str().unwrap_or("")
+        };
+        let summary = plain_text_summary(latex);
+        CString::new(summary).unwrap_or_default().into_raw()
+    })
 }

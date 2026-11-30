@@ -3,6 +3,7 @@ use std::ops::Range;
 use std::os::raw::c_char;
 use std::ptr;
 
+use super::ffi_catch_unwind;
 use crate::markdown::{
     has_markdown_block_context_syntax, parse_markdown_syntax, DisplayMathLineRole,
     HtmlInlineTagKind, LineIndex, ListIndentSpec, MarkdownSyntaxDocument, ParagraphLineRecord,
@@ -335,13 +336,15 @@ pub unsafe extern "C" fn ot_engine_parse_markdown_syntax(
     source_code_mode: bool,
     max_styled_line_utf16_len: u32,
 ) -> *mut OTMarkdownSyntaxResult {
-    let markdown = if markdown_utf8.is_null() {
-        ""
-    } else {
-        CStr::from_ptr(markdown_utf8).to_str().unwrap_or("")
-    };
-    let doc = parse_markdown_syntax(markdown, source_code_mode, max_styled_line_utf16_len);
-    Box::into_raw(Box::new(pack_syntax_result(markdown, &doc)))
+    ffi_catch_unwind(ptr::null_mut(), || {
+        let markdown = if markdown_utf8.is_null() {
+            ""
+        } else {
+            CStr::from_ptr(markdown_utf8).to_str().unwrap_or("")
+        };
+        let doc = parse_markdown_syntax(markdown, source_code_mode, max_styled_line_utf16_len);
+        Box::into_raw(Box::new(pack_syntax_result(markdown, &doc)))
+    })
 }
 
 /// Frees an `OTMarkdownSyntaxResult` allocated by `ot_engine_parse_markdown_syntax`.
@@ -350,20 +353,22 @@ pub unsafe extern "C" fn ot_engine_parse_markdown_syntax(
 /// `result` must be null or a pointer returned by `ot_engine_parse_markdown_syntax`.
 #[no_mangle]
 pub unsafe extern "C" fn ot_engine_free_markdown_syntax(result: *mut OTMarkdownSyntaxResult) {
-    if result.is_null() {
-        return;
-    }
-    let res = Box::from_raw(result);
-    free_pod_slice(res.lines, res.line_count);
-    free_pod_slice(res.checkpoints, res.checkpoint_count);
-    free_pod_slice(res.paragraphs, res.paragraph_count);
-    free_pod_slice(res.blocks, res.block_count);
-    free_pod_slice(res.sub_lines, res.sub_line_count);
-    free_pod_slice(res.table_rows, res.table_row_count);
-    free_pod_slice(res.table_cells, res.table_cell_count);
-    free_pod_slice(res.inlines, res.inline_count);
-    free_pod_slice(res.whitespace, res.whitespace_count);
-    free_pod_slice(res.string_arena as *mut u8, res.string_arena_len);
+    ffi_catch_unwind((), || {
+        if result.is_null() {
+            return;
+        }
+        let res = Box::from_raw(result);
+        free_pod_slice(res.lines, res.line_count);
+        free_pod_slice(res.checkpoints, res.checkpoint_count);
+        free_pod_slice(res.paragraphs, res.paragraph_count);
+        free_pod_slice(res.blocks, res.block_count);
+        free_pod_slice(res.sub_lines, res.sub_line_count);
+        free_pod_slice(res.table_rows, res.table_row_count);
+        free_pod_slice(res.table_cells, res.table_cell_count);
+        free_pod_slice(res.inlines, res.inline_count);
+        free_pod_slice(res.whitespace, res.whitespace_count);
+        free_pod_slice(res.string_arena as *mut u8, res.string_arena_len);
+    });
 }
 
 /// Checks whether a UTF-8 slice contains Markdown block-context syntax whose effect can reach
@@ -377,11 +382,13 @@ pub unsafe extern "C" fn ot_engine_has_markdown_block_context_syntax(
     slice_utf8: *const c_char,
     starts_document: bool,
 ) -> bool {
-    if slice_utf8.is_null() {
-        return false;
-    }
-    let slice = CStr::from_ptr(slice_utf8).to_str().unwrap_or("");
-    has_markdown_block_context_syntax(slice, starts_document)
+    ffi_catch_unwind(false, || {
+        if slice_utf8.is_null() {
+            return false;
+        }
+        let slice = CStr::from_ptr(slice_utf8).to_str().unwrap_or("");
+        has_markdown_block_context_syntax(slice, starts_document)
+    })
 }
 
 fn vec_into_raw_parts<T>(vec: Vec<T>) -> (*mut T, usize) {
@@ -424,7 +431,11 @@ fn pack_line_records(markdown: &str, doc: &MarkdownSyntaxDocument) -> Vec<OTMark
             if info.over_max_len {
                 flags |= OT_MD_LINE_FLAG_OVER_MAX_LEN;
             }
-            if indented_mask[info.line_number as usize] {
+            if indented_mask
+                .get(info.line_number as usize)
+                .copied()
+                .unwrap_or(false)
+            {
                 flags |= OT_MD_LINE_FLAG_IN_INDENTED_CODE;
             }
             let raw_l = &markdown[info.content_byte_range.clone()];
