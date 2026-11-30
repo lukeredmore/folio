@@ -1,5 +1,4 @@
 pub mod analyzer;
-pub mod cmark_ast;
 pub mod cmark_sys;
 pub(crate) mod cst_blocks;
 pub(crate) mod cst_inlines;
@@ -15,7 +14,6 @@ pub mod types;
 pub mod xml_attr;
 
 pub use analyzer::{analyze_markdown_document, analyze_markdown_document_with_options};
-pub use cmark_ast::parse_cmark_gfm_ast;
 pub use cmark_sys::{render_gfm_to_html, render_markdown_to_html, DEFAULT_GFM_EXTENSIONS};
 pub use cst_parser::{parse_markdown_syntax, parse_markdown_syntax_default};
 pub use editing::{
@@ -40,7 +38,6 @@ pub use tables::{
     split_gfm_table_cells,
 };
 pub use types::{
-    CmarkAstAnalysis, CmarkBlockKind, CmarkBlockSpan, CmarkInlineKind, CmarkInlineSpan,
     HtmlInlineTagKind, MarkdownAnalysis, MarkdownBlockDecoration, MarkdownBlockDecorationKind,
     NewlineAction, OutlineHeadingItem, SyntaxFoldSpan, SyntaxTokenKind, TaskCheckboxSpan,
 };

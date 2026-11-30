@@ -149,7 +149,7 @@ public final class HybridMarkdownTextView: NSTextView {
     public var isSourceCodeMode: Bool = false
     var activeHoveredPillRange: NSRange?
 
-    public static let taskCheckboxStateAttributeKey = NSAttributedString.Key("FolioTaskCheckboxState")
+    nonisolated public static let taskCheckboxStateAttributeKey = NSAttributedString.Key("FolioTaskCheckboxState")
 
     public var onToggleCheckboxAtCharacterIndex: ((Int) -> Void)?
     public var mouseSelectionAnchorCharIndex: Int?

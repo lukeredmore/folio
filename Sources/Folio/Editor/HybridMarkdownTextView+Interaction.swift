@@ -4,10 +4,6 @@ import SwiftUI
 
 extension HybridMarkdownTextView {
 
-    private static let taskListMarkerRegex = try! NSRegularExpression(
-        pattern: #"^(?:[ \t]*>[ \t]*)*[ \t]*(?:[-*+]|\d+[.)])[ \t]+(\[[ xX]\])(?=[ \t]|$)"#
-    )
-
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let existing = mediaHoverTrackingArea {
@@ -114,46 +110,16 @@ extension HybridMarkdownTextView {
         let charIndex = layoutManager.characterIndexForGlyph(at: glyphIndex)
         guard charIndex < nsStr.length else { return false }
 
-        let absBoxRange: NSRange
         var attrRange = NSRange()
-        if storage.attribute(Self.taskCheckboxStateAttributeKey, at: charIndex, effectiveRange: &attrRange) != nil,
+        guard storage.attribute(Self.taskCheckboxStateAttributeKey, at: charIndex, effectiveRange: &attrRange) != nil,
             attrRange.length > 0,
-            NSMaxRange(attrRange) <= nsStr.length
-        {
-            guard storage.attribute(MarkdownLiveStyler.noSpellCheckAttributeKey, at: attrRange.location, effectiveRange: nil) == nil,
-                !isCharacterInsideNonProseDecoration(attrRange.location, visibleChars: visibleChars)
-            else {
-                return false
-            }
-            absBoxRange = attrRange
-        } else {
-            let lineRange = nsStr.lineRange(for: NSRange(location: charIndex, length: 0))
-            var contentEnd = NSMaxRange(lineRange)
-            while contentEnd > lineRange.location {
-                let ch = nsStr.character(at: contentEnd - 1)
-                if ch == 10 || ch == 13 {
-                    contentEnd -= 1
-                } else {
-                    break
-                }
-            }
-            let contentRange = NSRange(location: lineRange.location, length: contentEnd - lineRange.location)
-            guard contentRange.length >= 5,
-                let match = Self.taskListMarkerRegex.firstMatch(in: storage.string, options: [], range: contentRange)
-            else {
-                return false
-            }
-            let boxRange = match.range(at: 1)
-            guard boxRange.location != NSNotFound, boxRange.length == 3 else { return false }
-            guard storage.attribute(MarkdownLiveStyler.noSpellCheckAttributeKey, at: boxRange.location, effectiveRange: nil) == nil,
-                storage.attribute(MarkdownLiveStyler.inlineCodeFontAttributeKey, at: boxRange.location, effectiveRange: nil) == nil,
-                storage.attribute(MarkdownLiveStyler.inlineMathSpanAttributeKey, at: boxRange.location, effectiveRange: nil) == nil,
-                !isCharacterInsideNonProseDecoration(boxRange.location, visibleChars: visibleChars)
-            else {
-                return false
-            }
-            absBoxRange = boxRange
+            NSMaxRange(attrRange) <= nsStr.length,
+            storage.attribute(MarkdownLiveStyler.noSpellCheckAttributeKey, at: attrRange.location, effectiveRange: nil) == nil,
+            !isCharacterInsideNonProseDecoration(attrRange.location, visibleChars: visibleChars)
+        else {
+            return false
         }
+        let absBoxRange = attrRange
 
         let boxGlyphs = layoutManager.glyphRange(forCharacterRange: absBoxRange, actualCharacterRange: nil)
         guard boxGlyphs.location != NSNotFound, boxGlyphs.length > 0 else { return false }

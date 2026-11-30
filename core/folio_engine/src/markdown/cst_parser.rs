@@ -298,7 +298,8 @@ unsafe fn collect_code_and_html_mask(
                     .is_some_and(|p| p.eq_ignore_ascii_case(b"<svg"))
             });
             if !starts_svg {
-                for ln in sl..=el {
+                let resolved_el = resolve_html_block_end_line(markdown, line_index, sl, el);
+                for ln in sl..=resolved_el {
                     if let Some(slot) = mask.get_mut(ln as usize) {
                         *slot = true;
                     }
@@ -402,15 +403,68 @@ unsafe fn visit_block_node(
     }
 }
 
+fn raw_text_html_closing_tag(first_line: &str) -> Option<&'static str> {
+    let trimmed = first_line.trim_start();
+    for (open, close) in [
+        ("<pre", "</pre"),
+        ("<script", "</script"),
+        ("<style", "</style"),
+        ("<textarea", "</textarea"),
+    ] {
+        if trimmed
+            .as_bytes()
+            .get(..open.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(open.as_bytes()))
+        {
+            let next = trimmed.as_bytes().get(open.len()).copied();
+            if next.is_none() || matches!(next, Some(b'>' | b' ' | b'\t')) {
+                return Some(close);
+            }
+        }
+    }
+    None
+}
+
+fn resolve_html_block_end_line(
+    markdown: &str,
+    line_index: &LineIndex,
+    sl: u32,
+    mut el: u32,
+) -> u32 {
+    if let Some(s_info) = line_index.line(sl) {
+        if let Some(close_tag) =
+            raw_text_html_closing_tag(&markdown[s_info.content_byte_range.clone()])
+        {
+            let total = line_index.line_count() as u32;
+            for ln in sl..=total {
+                if let Some(info) = line_index.line(ln) {
+                    if markdown[info.content_byte_range.clone()]
+                        .to_ascii_lowercase()
+                        .contains(close_tag)
+                    {
+                        return ln;
+                    }
+                }
+            }
+            return total;
+        }
+    }
+    while el > sl && line_index.line(el).is_some_and(|i| i.is_blank) {
+        el -= 1;
+    }
+    el
+}
+
 unsafe fn visit_html_block_node(
     sl: u32,
-    el: u32,
+    reported_el: u32,
     ctx: &ContainerCtx,
     state: &mut CstBuildState<'_>,
 ) {
     if state.extension_leaf_mask[sl as usize] {
         return;
     }
+    let el = resolve_html_block_end_line(state.markdown, state.line_index, sl, reported_el);
     let (Some(s_info), Some(e_info)) = (state.line_index.line(sl), state.line_index.line(el))
     else {
         return;
@@ -638,12 +692,15 @@ unsafe fn visit_code_block_node(
 unsafe fn visit_heading_node(
     node: *mut CmarkNode,
     sl: u32,
-    el: u32,
+    mut el: u32,
     ctx: &ContainerCtx,
     state: &mut CstBuildState<'_>,
 ) {
     if state.extension_leaf_mask[sl as usize] {
         return;
+    }
+    while el > sl && state.line_index.line(el).is_some_and(|i| i.is_blank) {
+        el -= 1;
     }
     let Some(s_info) = state.line_index.line(sl) else {
         return;
@@ -725,6 +782,10 @@ unsafe fn visit_setext_heading_node(
     state: &mut CstBuildState<'_>,
 ) {
     let actual_sl = peel_leading_link_ref_defs(sl, el.saturating_sub(1), ctx, state);
+    if actual_sl >= el {
+        emit_orphaned_setext_underline(el, ctx, state);
+        return;
+    }
     let (Some(ts_info), Some(u_info)) =
         (state.line_index.line(actual_sl), state.line_index.line(el))
     else {
@@ -814,6 +875,91 @@ unsafe fn visit_setext_heading_node(
     });
 }
 
+fn is_thematic_break_slice(slice: &str) -> bool {
+    let leading = slice.bytes().take_while(|&b| b == b' ').count();
+    if leading > 3 {
+        return false;
+    }
+    let rest = slice[leading..].trim_end_matches([' ', '\t']);
+    let Some(&marker) = rest.as_bytes().first() else {
+        return false;
+    };
+    if !matches!(marker, b'-' | b'*' | b'_') {
+        return false;
+    }
+    let mut count = 0usize;
+    for b in rest.bytes() {
+        if b == marker {
+            count += 1;
+        } else if b != b' ' && b != b'\t' {
+            return false;
+        }
+    }
+    count >= 3
+}
+
+fn try_promote_leading_thematic_break(
+    ln: u32,
+    ctx: &ContainerCtx,
+    state: &mut CstBuildState<'_>,
+) -> bool {
+    let Some(info) = state.line_index.line(ln).filter(|i| !i.over_max_len) else {
+        return false;
+    };
+    let raw = &state.markdown.as_bytes()[info.content_byte_range.clone()];
+    let st = strip_line_containers(raw, ctx.bq_depth, &ctx.list_indents);
+    if !st.all_containers_matched || st.partial_tab_spaces > 3 {
+        return false;
+    }
+    let slice = &state.markdown
+        [info.content_byte_range.start + st.content_start_byte..info.content_byte_range.end];
+    if !is_thematic_break_slice(slice) {
+        return false;
+    }
+    mark_covered(&mut state.covered_lines, ln, ln);
+    state.blocks.push(SyntaxBlock {
+        start_line: ln,
+        end_line: ln,
+        prefix_max_end_line: 0,
+        in_blockquote: ctx.bq_depth > 0,
+        in_webview_html_block: false,
+        byte_range: info.byte_range.clone(),
+        content_byte_range: info.content_byte_range.clone(),
+        kind: SyntaxBlockKind::ThematicBreak,
+    });
+    true
+}
+
+fn emit_orphaned_setext_underline(el: u32, ctx: &ContainerCtx, state: &mut CstBuildState<'_>) {
+    if try_promote_leading_thematic_break(el, ctx, state) {
+        return;
+    }
+    let Some(u_info) = state.line_index.line(el).filter(|i| !i.over_max_len) else {
+        return;
+    };
+    let raw_u = &state.markdown.as_bytes()[u_info.content_byte_range.clone()];
+    let st = strip_line_containers(raw_u, ctx.bq_depth, &ctx.list_indents);
+    let line_start = u_info.content_byte_range.start + st.content_start_byte;
+    let mapper = BlockTextMapper::for_block(
+        state.markdown,
+        state.line_index,
+        el,
+        el,
+        line_start,
+        ctx.bq_depth,
+        &ctx.list_indents,
+    );
+    emit_paragraph_segment(
+        el,
+        el,
+        (st.content_start_byte + 1) as u32,
+        ctx,
+        &mapper,
+        &[],
+        state,
+    );
+}
+
 unsafe fn visit_table_node(
     node: *mut CmarkNode,
     sl: u32,
@@ -885,12 +1031,7 @@ unsafe fn visit_table_node(
         in_webview_html_block: false,
         byte_range: s_info.byte_range.start..e_info.byte_range.end,
         content_byte_range: s_info.content_byte_range.start..e_info.content_byte_range.end,
-        kind: SyntaxBlockKind::Table {
-            is_tentative_single_row: false,
-            has_closing_pipe: true,
-            alignments,
-            rows,
-        },
+        kind: SyntaxBlockKind::Table { alignments, rows },
     });
 }
 
@@ -1033,6 +1174,13 @@ fn emit_paragraph_segment(
     state: &mut CstBuildState<'_>,
 ) {
     while seg_sl <= seg_el {
+        if try_promote_leading_thematic_break(seg_sl, ctx, state) {
+            seg_sl += 1;
+            if seg_sl <= seg_el {
+                start_utf8_col = line_start_col(seg_sl, ctx, state);
+            }
+            continue;
+        }
         if let Some(table_end) =
             try_promote_paragraph_to_table(seg_sl, seg_el, ctx, raw_cmark_inlines, state)
         {
@@ -1164,44 +1312,11 @@ fn try_promote_paragraph_to_table(
     raw_cmark_inlines: &[SyntaxInline],
     state: &mut CstBuildState<'_>,
 ) -> Option<u32> {
-    if ctx.bq_depth > 0 || !ctx.list_indents.is_empty() {
+    if ctx.bq_depth > 0 || !ctx.list_indents.is_empty() || seg_sl >= seg_el {
         return None;
     }
     let s_info = state.line_index.line(seg_sl).filter(|i| !i.over_max_len)?;
     let first_line = &state.markdown[s_info.content_byte_range.clone()];
-    let trimmed_first = first_line.trim();
-
-    if seg_sl == seg_el {
-        if !trimmed_first.starts_with('|') {
-            return None;
-        }
-        let has_closing_pipe = trimmed_first.ends_with('|') && trimmed_first.len() >= 3;
-        let row = parse_table_row_spans(
-            first_line,
-            s_info.byte_range.start,
-            s_info.byte_range.end,
-            seg_sl,
-            (true, false, 0),
-        );
-        emit_promoted_row_inlines(&row, raw_cmark_inlines, state);
-        let alignments = vec![TableColumnAlignment::None; row.cells.len()];
-        state.blocks.push(SyntaxBlock {
-            start_line: seg_sl,
-            end_line: seg_el,
-            prefix_max_end_line: 0,
-            in_blockquote: false,
-            in_webview_html_block: false,
-            byte_range: s_info.byte_range.clone(),
-            content_byte_range: s_info.content_byte_range.clone(),
-            kind: SyntaxBlockKind::Table {
-                is_tentative_single_row: true,
-                has_closing_pipe,
-                alignments,
-                rows: vec![row],
-            },
-        });
-        return Some(seg_el);
-    }
 
     let d_info = state
         .line_index
@@ -1256,12 +1371,7 @@ fn try_promote_paragraph_to_table(
         in_webview_html_block: false,
         byte_range: s_info.byte_range.start..e_info.byte_range.end,
         content_byte_range: s_info.content_byte_range.start..e_info.content_byte_range.end,
-        kind: SyntaxBlockKind::Table {
-            is_tentative_single_row: false,
-            has_closing_pipe: true,
-            alignments,
-            rows,
-        },
+        kind: SyntaxBlockKind::Table { alignments, rows },
     });
     Some(table_end_ln)
 }
@@ -1535,11 +1645,13 @@ fn compute_checkpoints(line_index: &LineIndex, blocks: &[SyntaxBlock]) -> Vec<Ma
         }
         let is_multi_leaf = matches!(
             block.kind,
-            SyntaxBlockKind::FencedCode { .. }
+            SyntaxBlockKind::SetextHeading { .. }
+                | SyntaxBlockKind::FencedCode { .. }
                 | SyntaxBlockKind::IndentedCode { .. }
                 | SyntaxBlockKind::DisplayMath { .. }
                 | SyntaxBlockKind::RawSvgBlock { .. }
                 | SyntaxBlockKind::HtmlBlock { .. }
+                | SyntaxBlockKind::LinkRefDef { .. }
                 | SyntaxBlockKind::Table { .. }
         );
         if is_multi_leaf {

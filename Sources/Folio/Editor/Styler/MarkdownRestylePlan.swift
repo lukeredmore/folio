@@ -187,27 +187,7 @@ struct MarkdownRestylePlan {
     /// SVG, HTML block starts, table delimiter rows, and a front matter delimiter on the first
     /// line. The styler only treats these at the start of a line (raw SVG closes anywhere).
     static func hasBlockContextSyntax(_ text: String, startsDocument: Bool) -> Bool {
-        let lower = text.lowercased()
-        if lower.contains("<svg") || lower.contains("</svg") {
-            return true
-        }
-        let nsText = text as NSString
-        var index = 0
-        while index < nsText.length {
-            let lineRange = nsText.lineRange(for: NSRange(location: index, length: 0))
-            let content = MarkdownLiveStyler.strippedLineContentRange(nsString: nsText, lineRange: lineRange)
-            let trimmed = nsText.substring(with: content).trimmingCharacters(in: .whitespaces)
-            if ["```", "~~~", "$$", "<"].contains(where: { trimmed.hasPrefix($0) })
-                || MarkdownLiveStyler.isTableSeparatorRow(nsString: nsText, contentRange: content)
-            {
-                return true
-            }
-            if startsDocument && index == 0 && trimmed.hasPrefix("---") {
-                return true
-            }
-            index = NSMaxRange(lineRange)
-        }
-        return false
+        MarkdownParsedDocument.hasBlockContextSyntax(text, startsDocument: startsDocument)
     }
 
     /// The lines that contain `range` and the line that starts where it ends.

@@ -40,9 +40,13 @@ public enum MarkdownSourceReflow {
 
     /// 1-based, inclusive line spans of all CommonMark paragraphs.
     public static func paragraphLineSpans(in text: String) -> [ClosedRange<Int>] {
-        MarkdownLiveStyler.parseSpecAST(text).blocks
-            .filter { $0.kind == 8 && $0.startLine > 0 && $0.endLine >= $0.startLine }
-            .map { $0.startLine...$0.endLine }
+        let syntax = MarkdownParsedDocument.parse(text, sourceCodeMode: false, maxStyledLineLength: 0)
+        return syntax.paragraphs.compactMap { span in
+            let start = Int(span.start_line)
+            let end = Int(span.end_line)
+            guard start > 0, end >= start else { return nil }
+            return start...end
+        }
     }
 
     /// 1-based line number that contains the UTF-16 `location`.

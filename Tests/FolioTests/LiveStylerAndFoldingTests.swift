@@ -384,4 +384,60 @@ final class LiveStylerAndFoldingTests: XCTestCase {
         XCTAssertTrue(blockHTML.contains("<th>Name</th>"))
         XCTAssertTrue(blockHTML.contains("<td>Alpha</td>"))
     }
+
+    func testHighlightSpansFoldWhenInactiveAndRevealWhenActive() {
+        let sample = "Cursor line.\nNote ==important text== and \\==escaped== and ===triple=== end."
+        let storage = NSTextStorage(string: sample)
+        let ns = sample as NSString
+        let highlightSpan = ns.range(of: "==important text==")
+        let innerRange = ns.range(of: "important text")
+
+        _ = MarkdownLiveStyler.applyStyles(
+            to: storage,
+            theme: .daylight,
+            sourceCodeMode: false,
+            focusMode: false,
+            selectedRange: NSRange(location: 0, length: 0)
+        )
+
+        for offset in [0, 1, highlightSpan.length - 2, highlightSpan.length - 1] {
+            XCTAssertEqual(
+                storage.attribute(
+                    MarkdownLiveStyler.collapsedTokenAttributeKey,
+                    at: highlightSpan.location + offset,
+                    effectiveRange: nil
+                ) as? Bool,
+                true
+            )
+        }
+        let inactiveBg = storage.attribute(.backgroundColor, at: innerRange.location, effectiveRange: nil) as? NSColor
+        XCTAssertNotNil(inactiveBg, "Inner text of ==highlight== must receive highlight background color")
+        XCTAssertGreaterThan(inactiveBg?.alphaComponent ?? 0, 0.3)
+
+        let escapedInnerLoc = ns.range(of: "escaped").location
+        XCTAssertNil(storage.attribute(.backgroundColor, at: escapedInnerLoc, effectiveRange: nil))
+        let tripleInnerLoc = ns.range(of: "triple").location
+        XCTAssertNil(storage.attribute(.backgroundColor, at: tripleInnerLoc, effectiveRange: nil))
+
+        _ = MarkdownLiveStyler.applyStyles(
+            to: storage,
+            theme: .daylight,
+            sourceCodeMode: false,
+            focusMode: false,
+            selectedRange: NSRange(location: innerRange.location, length: 0)
+        )
+
+        for offset in [0, 1, highlightSpan.length - 2, highlightSpan.length - 1] {
+            XCTAssertNil(
+                storage.attribute(
+                    MarkdownLiveStyler.collapsedTokenAttributeKey,
+                    at: highlightSpan.location + offset,
+                    effectiveRange: nil
+                ),
+                "Active line must reveal == delimiters"
+            )
+        }
+        let activeBg = storage.attribute(.backgroundColor, at: innerRange.location, effectiveRange: nil) as? NSColor
+        XCTAssertNotNil(activeBg)
+    }
 }

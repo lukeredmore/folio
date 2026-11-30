@@ -215,12 +215,7 @@ fn project_block(block: &SyntaxBlock, ctx: &ProjectionCtx<'_>, out: &mut Markdow
                 is_active: active,
             });
         }
-        SyntaxBlockKind::Table {
-            is_tentative_single_row,
-            has_closing_pipe,
-            rows,
-            ..
-        } if !*is_tentative_single_row || *has_closing_pipe => {
+        SyntaxBlockKind::Table { rows, .. } => {
             for row in rows {
                 out.block_decorations.push(MarkdownBlockDecoration {
                     byte_range: row.line_bytes.clone(),

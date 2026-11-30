@@ -186,16 +186,25 @@ pub(crate) fn skip_backtick_span(sbytes: &[u8], mut i: usize) -> Option<usize> {
 }
 
 pub(crate) fn inline_math_next_closers(bytes: &[u8]) -> Vec<usize> {
+    let mut unescaped_dollar = vec![false; bytes.len()];
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'$' {
+            unescaped_dollar[i] = true;
+        }
+        i += 1;
+    }
     let mut next = vec![usize::MAX; bytes.len() + 1];
     for idx in (0..bytes.len()).rev() {
-        let is_closer = idx > 0
-            && bytes[idx] == b'$'
-            && !matches!(bytes[idx - 1], b'\\' | b'$')
-            && !bytes[idx - 1].is_ascii_whitespace()
-            && !bytes
-                .get(idx + 1)
-                .is_some_and(|b| b.is_ascii_digit() || *b == b'$');
-        next[idx] = if is_closer { idx } else { next[idx + 1] };
+        next[idx] = if unescaped_dollar[idx] {
+            idx
+        } else {
+            next[idx + 1]
+        };
     }
     next
 }
@@ -205,7 +214,7 @@ pub(crate) fn try_match_dollar_span(
     start: usize,
     closers: &[usize],
 ) -> Option<usize> {
-    if bytes.get(start) != Some(&b'$') {
+    if closers.get(start).copied() != Some(start) {
         return None;
     }
     let &next_b = bytes.get(start + 1)?;
@@ -215,8 +224,15 @@ pub(crate) fn try_match_dollar_span(
     if start > 0 && bytes[start - 1] == b'$' {
         return None;
     }
-    let close_idx = *closers.get(start + 2)?;
-    if close_idx == usize::MAX {
+    let close_idx = *closers.get(start + 1)?;
+    if close_idx == usize::MAX || close_idx <= start + 1 {
+        return None;
+    }
+    if bytes[close_idx - 1].is_ascii_whitespace()
+        || bytes
+            .get(close_idx + 1)
+            .is_some_and(|b| b.is_ascii_digit() || *b == b'$')
+    {
         return None;
     }
     Some(close_idx + 1)

@@ -64,20 +64,72 @@ final class LongLineLinkStylingTests: XCTestCase {
         }
     }
 
-    func testByteColumnsMatchStringIndexConversionAtEveryCharacterBoundary() {
-        // Bridged from NSString, like the line text of a style pass.
-        let line = ("a é 😀 日本 x\u{301} 👩‍👩‍👧 [b](c) end" as NSString).substring(from: 0)
-        let utf8 = line.utf8
-        var columns = MarkdownLiveStyler.LineUTF8Columns(line)
-        var boundaries = line.unicodeScalars.indices.map { utf8.distance(from: utf8.startIndex, to: $0) }
-        boundaries.append(utf8.count)
-        // Forward lookups, then lookups that move back to an earlier column.
-        for column in boundaries + boundaries.reversed() {
-            let index = utf8.index(utf8.startIndex, offsetBy: column)
+    func testMultibyteAndZWJEmojiUTF16OffsetsAlignExactly() {
+        let markdown = "Cursor\n\na é 😀 日本 x\u{301} 👩‍👩‍👧 [b](c) and **bold** end"
+        let storage = style(markdown)
+        let ns = markdown as NSString
+
+        let linkTokenRange = ns.range(of: "[b](c)")
+        XCTAssertNotEqual(linkTokenRange.location, NSNotFound)
+        let openBracketRange = NSRange(location: linkTokenRange.location, length: 1)
+        let linkLabelRange = NSRange(location: linkTokenRange.location + 1, length: 1)
+        let closeLinkSyntaxRange = NSRange(location: linkTokenRange.location + 2, length: 4)
+
+        XCTAssertEqual(
+            storage.attribute(MarkdownLiveStyler.collapsedTokenAttributeKey, at: openBracketRange.location, effectiveRange: nil) as? Bool,
+            true
+        )
+        XCTAssertNil(storage.attribute(MarkdownLiveStyler.collapsedTokenAttributeKey, at: linkLabelRange.location, effectiveRange: nil))
+        var effectiveUnderline = NSRange(location: NSNotFound, length: 0)
+        XCTAssertEqual(
+            storage.attribute(
+                .underlineStyle,
+                at: linkLabelRange.location,
+                longestEffectiveRange: &effectiveUnderline,
+                in: NSRange(location: 0, length: storage.length)
+            ) as? Int,
+            NSUnderlineStyle.single.rawValue
+        )
+        XCTAssertEqual(effectiveUnderline, linkLabelRange)
+        XCTAssertEqual(
+            storage.attribute(.foregroundColor, at: linkLabelRange.location, effectiveRange: nil) as? NSColor,
+            EditorTheme.daylight.linkNSColor
+        )
+        for offset in 0..<closeLinkSyntaxRange.length {
             XCTAssertEqual(
-                columns.utf16Offset(ofByteColumn: column), NSRange(utf8.startIndex..<index, in: line).length, "byte column \(column)")
+                storage.attribute(
+                    MarkdownLiveStyler.collapsedTokenAttributeKey,
+                    at: closeLinkSyntaxRange.location + offset,
+                    effectiveRange: nil
+                ) as? Bool,
+                true
+            )
         }
-        XCTAssertEqual(columns.utf16Offset(ofByteColumn: utf8.count + 10), (line as NSString).length)
-        XCTAssertEqual(columns.utf16Offset(ofByteColumn: -3), 0)
+
+        let boldTokenRange = ns.range(of: "**bold**")
+        XCTAssertNotEqual(boldTokenRange.location, NSNotFound)
+        for offset in [0, 1, 6, 7] {
+            XCTAssertEqual(
+                storage.attribute(
+                    MarkdownLiveStyler.collapsedTokenAttributeKey,
+                    at: boldTokenRange.location + offset,
+                    effectiveRange: nil
+                ) as? Bool,
+                true
+            )
+        }
+        for offset in 2..<6 {
+            let loc = boldTokenRange.location + offset
+            XCTAssertNil(storage.attribute(MarkdownLiveStyler.collapsedTokenAttributeKey, at: loc, effectiveRange: nil))
+            let font = storage.attribute(.font, at: loc, effectiveRange: nil) as? NSFont
+            XCTAssertNotNil(font)
+            XCTAssertTrue(NSFontManager.shared.traits(of: font!).contains(.boldFontMask))
+        }
+
+        let trailingEndLoc = ns.range(of: " end").location + 1
+        XCTAssertNil(storage.attribute(MarkdownLiveStyler.collapsedTokenAttributeKey, at: trailingEndLoc, effectiveRange: nil))
+        let endFont = storage.attribute(.font, at: trailingEndLoc, effectiveRange: nil) as? NSFont
+        XCTAssertNotNil(endFont)
+        XCTAssertFalse(NSFontManager.shared.traits(of: endFont!).contains(.boldFontMask))
     }
 }

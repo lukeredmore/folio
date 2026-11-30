@@ -93,7 +93,6 @@ extern "C" {
     pub(crate) fn cmark_node_first_child(node: *mut CmarkNode) -> *mut CmarkNode;
     pub(crate) fn cmark_node_last_child(node: *mut CmarkNode) -> *mut CmarkNode;
     pub(crate) fn cmark_node_next(node: *mut CmarkNode) -> *mut CmarkNode;
-    pub(crate) fn cmark_node_parent(node: *mut CmarkNode) -> *mut CmarkNode;
     pub(crate) fn cmark_gfm_extensions_get_table_columns(node: *mut CmarkNode) -> u16;
     pub(crate) fn cmark_gfm_extensions_get_table_alignments(node: *mut CmarkNode) -> *const u8;
     pub(crate) fn cmark_gfm_extensions_get_table_row_is_header(node: *mut CmarkNode) -> c_int;

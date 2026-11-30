@@ -226,8 +226,6 @@ pub enum SyntaxBlockKind {
         title: Option<String>,
     },
     Table {
-        is_tentative_single_row: bool,
-        has_closing_pipe: bool,
         alignments: Vec<TableColumnAlignment>,
         rows: Vec<SyntaxTableRow>,
     },
