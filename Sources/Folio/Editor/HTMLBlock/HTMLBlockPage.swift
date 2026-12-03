@@ -17,8 +17,10 @@ struct HTMLBlockPageStyle: Hashable, Sendable {
     let activeCommentFill: String
     let draftFill: String
     let isDark: Bool
+    /// Trusted hosts, embed templates, and the wiki base URL for wiki blocks.
+    let webSession: FolioWebSessionSettings
 
-    init(theme: EditorTheme, typography: EditorTypographySettings) {
+    init(theme: EditorTheme, typography: EditorTypographySettings, webSession: FolioWebSessionSettings = FolioWebSession.shared.settings) {
         let size = theme.baseFontSize * typography.fontSizeScale
         bodyFontFamily = Self.cssFamily(theme.bodyFont(size: size), fallback: "system-ui")
         codeFontFamily = Self.cssFamily(theme.codeFont(size: size), fallback: "ui-monospace")
@@ -36,6 +38,7 @@ struct HTMLBlockPageStyle: Hashable, Sendable {
         activeCommentFill = Self.css(link.withAlphaComponent(theme.isDark ? 0.26 : 0.18))
         draftFill = Self.css(link.withAlphaComponent(theme.isDark ? 0.22 : 0.15))
         isDark = theme.isDark
+        self.webSession = webSession
     }
 
     static func css(_ color: NSColor) -> String {
@@ -66,13 +69,33 @@ enum HTMLBlockPage {
     static let contentSecurityPolicy =
         "default-src 'none'; img-src * data: blob: \(assetScheme):; media-src * data: blob: \(assetScheme):; style-src 'unsafe-inline'; font-src data:"
 
+    /// `folio-doc://remote/?url=<url>`: a trusted image that the asset handler fetches with
+    /// the session cookie file.
+    static func proxiedImageURL(for url: URL) -> String {
+        var components = URLComponents()
+        components.scheme = assetScheme
+        components.host = "remote"
+        components.path = "/"
+        components.queryItems = [URLQueryItem(name: "url", value: url.absoluteString)]
+        return components.string ?? url.absoluteString
+    }
+
+    /// The image URL inside a `proxiedImageURL`, when it is a trusted `https` URL.
+    static func proxiedRemoteURL(from url: URL?) -> URL? {
+        guard let url, url.scheme == assetScheme, url.host() == "remote",
+            let value = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "url" })?.value,
+            let remote = URL(string: value), FolioWebSession.shared.settings.isTrusted(remote)
+        else { return nil }
+        return remote
+    }
+
     static func document(source: String, style: HTMLBlockPageStyle) -> String {
         """
         <!DOCTYPE html>
         <html><head><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="\(contentSecurityPolicy)">
         <style>\(stylesheet(style))</style>
-        </head><body><div id="folio-root">\(HTMLBlockMarkup.annotatedMarkup(source))</div></body></html>
+        </head><body><div id="folio-root">\(WikiBlockMarkup.html(for: source, session: style.webSession) ?? HTMLBlockMarkup.annotatedMarkup(source))</div></body></html>
         """
     }
 
@@ -92,6 +115,32 @@ enum HTMLBlockPage {
         th, td { border: 1px solid \(style.borderColor); padding: 4px 10px; }
         hr { border: none; border-top: 1px solid \(style.borderColor); }
         img, video { max-width: 100%; }
+        .folio-front-matter { display: grid; grid-template-columns: max-content 1fr; gap: 2px 14px; margin: 0;
+          padding: 6px 12px; border-left: 3px solid \(style.borderColor); font-size: 0.85em; color: \(style.secondaryTextColor); }
+        .folio-front-matter dt { font-family: \(style.codeFontFamily); }
+        .folio-front-matter dd { margin: 0; color: \(style.textColor); }
+        .folio-wiki-showhide { background: \(style.codeBackgroundColor); border: 1px solid \(style.borderColor);
+          border-radius: 6px; padding: 6px 12px; margin: 8px 0; }
+        .folio-wiki-showhide > summary { list-style: none; cursor: pointer; color: \(style.linkColor); user-select: none; }
+        .folio-wiki-showhide > summary::-webkit-details-marker { display: none; }
+        .folio-wiki-showhide .folio-wiki-hide, .folio-wiki-showhide[open] .folio-wiki-show { display: none; }
+        .folio-wiki-showhide[open] .folio-wiki-hide { display: inline; }
+        .folio-wiki-body { margin-top: 6px; }
+        .folio-wiki-body > :first-child { margin-top: 0; }
+        .folio-wiki-body > :last-child { margin-bottom: 0; }
+        .folio-wiki-body ul { padding-left: 1.4em; }
+        .folio-wiki-embed { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 6px 0;
+          padding: 8px 12px; border: 1px solid \(style.borderColor); border-radius: 6px; background: \(style.backgroundColor);
+          color: \(style.textColor); text-decoration: none; }
+        .folio-wiki-embed-kind { font-size: 0.8em; text-transform: uppercase; letter-spacing: 0.04em; color: \(style.secondaryTextColor); }
+        .folio-wiki-embed-title { font-weight: 600; }
+        .folio-wiki-embed-detail { flex-basis: 100%; font-size: 0.85em; color: \(style.secondaryTextColor); overflow-wrap: anywhere; }
+        .folio-wiki-embed-open { margin-left: auto; color: \(style.linkColor); font-size: 0.9em; }
+        a.folio-wiki-embed:hover .folio-wiki-embed-open { text-decoration: underline; }
+        .folio-wiki-live { position: relative; box-sizing: border-box; margin: 6px 0; border: 1px solid \(style.borderColor); border-radius: 6px;
+          overflow: hidden; display: flex; align-items: center; justify-content: center; gap: 10px;
+          color: \(style.secondaryTextColor); font-size: 0.9em; }
+        .folio-wiki-badge img { height: 20px; vertical-align: middle; }
         ::highlight(folio-comment) { background-color: \(style.commentFill); }
         ::highlight(folio-comment-active) { background-color: \(style.activeCommentFill); }
         ::highlight(folio-draft) { background-color: \(style.draftFill); }
@@ -239,16 +288,34 @@ enum HTMLBlockPage {
               document.addEventListener('click', (ev) => {
                 const sel = document.getSelection();
                 if (hadSelection || (sel && !sel.isCollapsed)) return;
-                if (ev.target && ev.target.closest && ev.target.closest('a[href]')) return;
+                if (ev.target && ev.target.closest && ev.target.closest('a[href], summary, .folio-wiki-live')) return;
                 const cr = document.caretRangeFromPoint(ev.clientX, ev.clientY);
                 const offset = cr ? toSource(cr.startContainer, cr.startOffset, true) : null;
                 post({ type: 'click', offset, count: ev.detail });
               }, true);
 
+              let lastEmbeds = '';
+              const reportEmbeds = () => {
+                // A closed <details> keeps a laid-out size for its content, so ask whether the
+                // placeholder renders, not whether it has a size.
+                const shows = (el) => !el.closest('details:not([open])')
+                  && (typeof el.checkVisibility !== 'function' || el.checkVisibility({ contentVisibilityAuto: true }));
+                const items = Array.from(root.querySelectorAll('.folio-wiki-live[data-embed-url]')).map((el, i) => {
+                  const r = el.getBoundingClientRect();
+                  const on = shows(el);
+                  return { key: i + '|' + el.dataset.embedUrl, url: el.dataset.embedUrl,
+                           x: r.left + window.scrollX, y: r.top + window.scrollY, w: on ? r.width : 0, h: on ? r.height : 0 };
+                });
+                const json = JSON.stringify(items);
+                if (json !== lastEmbeds) { lastEmbeds = json; post({ type: 'embeds', items }); }
+              };
+              document.addEventListener('toggle', reportEmbeds, true);
+
               let lastHeight = -1;
               const reportHeight = () => {
                 const h = Math.ceil(root.getBoundingClientRect().height);
                 if (h !== lastHeight) { lastHeight = h; post({ type: 'height', height: h }); }
+                reportEmbeds();
               };
               new ResizeObserver(reportHeight).observe(root);
               document.addEventListener('load', reportHeight, true);
@@ -275,7 +342,7 @@ enum HTMLBlockPage {
               };
               window.__folioClearSelection = () => { const s = document.getSelection(); if (s) s.removeAllRanges(); };
               window.__folioSetOpacity = (o) => { root.style.opacity = String(o); };
-              window.__folioReportHeight = () => { lastHeight = -1; reportHeight(); };
+              window.__folioReportHeight = () => { lastHeight = -1; lastEmbeds = ''; reportHeight(); };
 
               reportHeight();
               post({ type: 'ready' });

@@ -127,6 +127,14 @@ public final class MarkdownEditorCoordinator: NSObject, NSTextViewDelegate, Hybr
         tv.needsDisplay = true
     }
 
+    /// Reloads rendered HTML blocks, whose wiki embeds switch between link cards and live pages.
+    @objc func webSessionDidChange(_ notification: Notification) {
+        guard let tv = textView else { return }
+        restyle(textView: tv)
+        tv.scheduleHTMLBlockOverlaySync()
+        tv.needsDisplay = true
+    }
+
     /// Restyles a LaTeX document after its master, inputs, or bibliography were reloaded.
     @objc func latexProjectDidUpdate(_ notification: Notification) {
         guard let tv = textView, viewModel.isCurrentDocumentLaTeX else { return }

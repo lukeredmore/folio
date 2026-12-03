@@ -315,6 +315,43 @@ public final class EditorWorkspaceViewModel: ObservableObject, HybridMarkdownWor
         }
     }
 
+    /// Netscape-format cookie file that remote images and live wiki embeds send. Empty sends none.
+    @Published public var webSessionCookieFile: String = "" {
+        didSet {
+            syncWebSession()
+            guard !isRestoringState else { return }
+            userDefaults.set(webSessionCookieFile, forKey: Self.webSessionCookieFileDefaultsKey)
+            sharePreference(\.webSessionCookieFile)
+        }
+    }
+    /// Comma-separated domains whose `https` wiki embeds load live with the cookie file.
+    @Published public var trustedEmbedDomains: String = "" {
+        didSet {
+            syncWebSession()
+            guard !isRestoringState else { return }
+            userDefaults.set(trustedEmbedDomains, forKey: Self.trustedEmbedDomainsDefaultsKey)
+            sharePreference(\.trustedEmbedDomains)
+        }
+    }
+    /// Base URL of the XWiki that `{{include}}` macros read.
+    @Published public var wikiBaseURL: String = "" {
+        didSet {
+            syncWebSession()
+            guard !isRestoringState else { return }
+            userDefaults.set(wikiBaseURL, forKey: Self.wikiBaseURLDefaultsKey)
+            sharePreference(\.wikiBaseURL)
+        }
+    }
+    /// Embed templates for site-specific wiki macros, one `key = kind url [height]` per line.
+    @Published public var wikiEmbedTemplates: String = "" {
+        didSet {
+            syncWebSession()
+            guard !isRestoringState else { return }
+            userDefaults.set(wikiEmbedTemplates, forKey: Self.wikiEmbedTemplatesDefaultsKey)
+            sharePreference(\.wikiEmbedTemplates)
+        }
+    }
+
     // MARK: - Sidebar & Panels
     @Published public var showSidebar: Bool = true {
         didSet {
