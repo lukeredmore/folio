@@ -241,6 +241,15 @@ final class WikiBlockMarkupTests: XCTestCase {
         XCTAssertTrue(wait(timeout: 5) { view.visibleEmbedViews.count == 2 }, "Opening the box must show its embed")
     }
 
+    func testEmbedPassesVerticalScrollToTheDocumentUntilThePageCanScroll() throws {
+        let view = HTMLBlockEmbedView(url: try XCTUnwrap(URL(string: "https://scroll.intranet.example/x")))
+        defer { view.tearDown() }
+        XCTAssertTrue(view.passesVerticalScroll(deltaY: 3), "A page that cannot scroll passes scrolling up")
+        XCTAssertTrue(view.passesVerticalScroll(deltaY: -3), "A page that cannot scroll passes scrolling down")
+        XCTAssertFalse(view.passesVerticalScroll(deltaY: 0))
+        XCTAssertTrue(HTMLBlockEmbedView.scrollReportScript.contains("messageHandlers.folioEmbed"))
+    }
+
     private func wait(timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
