@@ -253,4 +253,13 @@ final class RemoteImageUrlAndAuthTests: XCTestCase {
         let restoredVM = makeIsolatedViewModel(defaults: defaults)
         XCTAssertEqual(restoredVM.mediaCurlCommandPrefix, "curl -b \"folio_session=secret_token_42\"")
     }
+
+    func testShellSearchPathKeepsOrderDropsDuplicatesAndAddsCommonFolders() {
+        let merged = FolioShellSearchPath.merged(["/custom/bin:/usr/bin", nil, "/usr/bin:/usr/local/bin"])
+        let folders = merged.split(separator: ":").map(String.init)
+        XCTAssertEqual(Array(folders.prefix(3)), ["/custom/bin", "/usr/bin", "/usr/local/bin"])
+        XCTAssertEqual(folders.count, Set(folders).count)
+        XCTAssertTrue(folders.contains("/opt/homebrew/bin"))
+        XCTAssertTrue(FolioShellSearchPath.environment["PATH"]?.contains("/usr/local/bin") ?? false)
+    }
 }

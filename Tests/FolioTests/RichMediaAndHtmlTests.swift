@@ -298,6 +298,34 @@ final class RichMediaAndHtmlTests: XCTestCase {
         )
     }
 
+    /// Each image line of a paragraph keeps its own line, so the cards do not overlap. Text
+    /// lines of a paragraph still join with a soft line break.
+    @MainActor
+    func testConsecutiveImageLinesKeepHardLineBreaks() {
+        let doc = """
+            Intro.
+
+            [![First](https://img.invalid.example/a.svg)](https://example.com/a)
+            [![Second](https://img.invalid.example/b.svg)](https://example.com/b)
+            [![Third](https://img.invalid.example/c.svg)](https://example.com/c)
+
+            Soft
+            break.
+            """
+        let storage = NSTextStorage(string: doc)
+        _ = MarkdownLiveStyler.applyStyles(
+            to: storage, theme: .daylight, sourceCodeMode: false, focusMode: false,
+            selectedRange: NSRange(location: 0, length: 0), containerWidth: 680, prettyMode: true
+        )
+        let ns = doc as NSString
+        let isSoft = { (index: Int) in storage.attribute(MarkdownLiveStyler.softLineBreakAttributeKey, at: index, effectiveRange: nil) != nil }
+        let firstBreak = NSMaxRange(ns.range(of: "(https://example.com/a)"))
+        let secondBreak = NSMaxRange(ns.range(of: "(https://example.com/b)"))
+        XCTAssertFalse(isSoft(firstBreak), "The newline after an image card line must stay a line break")
+        XCTAssertFalse(isSoft(secondBreak), "The newline after an image card line must stay a line break")
+        XCTAssertTrue(isSoft(NSMaxRange(ns.range(of: "Soft"))), "Text lines must still join")
+    }
+
     @MainActor
     func testTaskCheckboxHitTestingGatesOnRealCheckboxRectAndRejectsCodeMathAndMargins() throws {
         let storage = NSTextStorage()

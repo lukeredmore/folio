@@ -297,6 +297,7 @@ extension FolioMediaImageCache {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", shellCommand]
+        process.environment = FolioShellSearchPath.environment
 
         if let result = runProcessDrainingPipes(process),
             result.terminationStatus == 0,

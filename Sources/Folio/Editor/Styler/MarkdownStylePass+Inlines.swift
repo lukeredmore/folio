@@ -867,6 +867,7 @@ extension MarkdownLiveStyler {
         )
         let targetHeight = display.isLoaded ? max(26.0, display.size.height + 10.0) : placeholderHeight
         reserveMediaCardHeight(in: storage, lineRange: lineRange, targetHeight: targetHeight)
+        keepHardLineBreaks(around: lineRange, in: storage)
         collapseWhitespaceRange(in: storage, range: fullRange, preserveAlignmentKern: preserveAlignmentKern)
         decorations.append(
             LineDecoration(
@@ -882,6 +883,19 @@ extension MarkdownLiveStyler {
                 )
             )
         )
+    }
+
+    /// A media card fills its own line, so the soft line breaks before and after that line stay
+    /// newlines. Joined, consecutive image lines of one paragraph would draw their cards on top
+    /// of each other.
+    static func keepHardLineBreaks(around lineRange: NSRange, in storage: NSTextStorage) {
+        let text = storage.string as NSString
+        for index in [lineRange.location - 1, NSMaxRange(lineRange) - 1, NSMaxRange(lineRange)] where index >= 0 && index < text.length {
+            let unit = text.character(at: index)
+            if unit == 10 || unit == 13 {
+                storage.removeAttribute(softLineBreakAttributeKey, range: NSRange(location: index, length: 1))
+            }
+        }
     }
 
     static func strippedLineContentRange(nsString: NSString, lineRange: NSRange) -> NSRange {
