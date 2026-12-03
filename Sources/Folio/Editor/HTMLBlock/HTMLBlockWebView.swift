@@ -63,6 +63,21 @@ final class HTMLBlockWebView: WKWebView, WKNavigationDelegate {
     private var pendingSelection: (start: Int, end: Int)?
     private var appliedOpacity: CGFloat = 1.0
     private var snapshotTask: Task<Void, Never>?
+    /// Live embeds by placeholder key, and where the page last placed each one.
+    private var embedViews: [String: HTMLBlockEmbedView] = [:]
+    private(set) var embedPlacements: [EmbedPlacement] = []
+
+    /// Live embed views that are showing.
+    var visibleEmbedViews: [HTMLBlockEmbedView] {
+        embedViews.values.filter { !$0.isHidden }
+    }
+
+    /// A live embed placeholder in the page, in page coordinates (top-left origin).
+    struct EmbedPlacement: Equatable {
+        let key: String
+        let url: URL
+        let rect: NSRect
+    }
 
     private static let sharedDataStore = WKWebsiteDataStore.nonPersistent()
 
@@ -206,6 +221,9 @@ final class HTMLBlockWebView: WKWebView, WKNavigationDelegate {
     func tearDown() {
         snapshotTask?.cancel()
         snapshotTask = nil
+        for view in embedViews.values { view.tearDown() }
+        embedViews = [:]
+        embedPlacements = []
         messageProxy.owner = nil
         configuration.userContentController.removeAllScriptMessageHandlers()
         configuration.userContentController.removeAllUserScripts()
@@ -251,6 +269,9 @@ final class HTMLBlockWebView: WKWebView, WKNavigationDelegate {
             guard next != selection else { return }
             selection = next
             blockDelegate?.htmlBlockWebView(self, didChangeSelection: next)
+        case "embeds":
+            embedPlacements = Self.embedPlacements(from: message)
+            syncEmbedViews()
         case "click":
             let offset = (message["offset"] as? NSNumber)?.intValue
             let clickCount = (message["count"] as? NSNumber)?.intValue ?? 1
@@ -258,6 +279,50 @@ final class HTMLBlockWebView: WKWebView, WKNavigationDelegate {
         default:
             break
         }
+    }
+
+    static func embedPlacements(from message: [String: Any]) -> [EmbedPlacement] {
+        (message["items"] as? [[String: Any]] ?? []).compactMap { item in
+            guard let key = item["key"] as? String,
+                let url = (item["url"] as? String).flatMap(URL.init(string:)),
+                FolioWebSession.shared.settings.isTrusted(url),
+                let x = (item["x"] as? NSNumber)?.doubleValue,
+                let y = (item["y"] as? NSNumber)?.doubleValue,
+                let w = (item["w"] as? NSNumber)?.doubleValue,
+                let h = (item["h"] as? NSNumber)?.doubleValue
+            else { return nil }
+            return EmbedPlacement(key: key, url: url, rect: NSRect(x: x, y: y, width: w, height: h))
+        }
+    }
+
+    /// Creates an embed view for each placeholder that the page shows, hides the ones in
+    /// collapsed boxes, and removes the ones the page no longer has.
+    private func syncEmbedViews() {
+        let keys = Set(embedPlacements.map(\.key))
+        for (key, view) in embedViews where !keys.contains(key) {
+            view.tearDown()
+            embedViews[key] = nil
+        }
+        for placement in embedPlacements {
+            let isShown = placement.rect.width > 1 && placement.rect.height > 1
+            if embedViews[placement.key] == nil, isShown {
+                let view = HTMLBlockEmbedView(url: placement.url)
+                embedViews[placement.key] = view
+                addSubview(view)
+            }
+            guard let view = embedViews[placement.key] else { continue }
+            view.isHidden = !isShown
+            if isShown {
+                let y = isFlipped ? placement.rect.minY : bounds.height - placement.rect.maxY
+                let frame = NSRect(x: placement.rect.minX, y: y, width: placement.rect.width, height: placement.rect.height)
+                if view.frame != frame { view.frame = frame }
+            }
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        if !embedViews.isEmpty { syncEmbedViews() }
     }
 
     static func selection(from message: [String: Any], sourceLength: Int) -> Selection? {
@@ -409,6 +474,10 @@ final class HTMLBlockAssetSchemeHandler: NSObject, WKURLSchemeHandler {
 
     func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
         let id = ObjectIdentifier(urlSchemeTask)
+        if let remoteURL = HTMLBlockPage.proxiedRemoteURL(from: urlSchemeTask.request.url) {
+            startRemoteFetch(remoteURL, task: urlSchemeTask, id: id)
+            return
+        }
         guard let fileURL = Self.fileURL(for: urlSchemeTask.request.url, baseDirectoryURL: baseDirectoryURL) else {
             urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
             return
@@ -426,6 +495,39 @@ final class HTMLBlockAssetSchemeHandler: NSObject, WKURLSchemeHandler {
             task.didReceive(data)
             task.didFinish()
         }
+    }
+
+    /// Fetches a trusted image with the same `curl` command and cookie file as Markdown
+    /// images, because the page's own requests for it would be third-party and carry no cookies.
+    private func startRemoteFetch(_ remoteURL: URL, task urlSchemeTask: any WKURLSchemeTask, id: ObjectIdentifier) {
+        activeTasks[id] = urlSchemeTask
+        let cache = FolioMediaImageCache.shared
+        let prefix = cache.curlCommandPrefix
+        let cookieFile = FolioWebSession.shared.activeCookieFilePath
+        Task { [weak self] in
+            let data = await Task.detached(priority: .userInitiated) {
+                FolioMediaImageCache.executeCurlFetch(url: remoteURL, commandPrefix: prefix, cookieFile: cookieFile)
+            }.value
+            guard let self, let task = self.activeTasks.removeValue(forKey: id) else { return }
+            guard let data else {
+                task.didFailWithError(URLError(.resourceUnavailable))
+                return
+            }
+            let mimeType =
+                Self.sniffedImageMIMEType(data) ?? UTType(filenameExtension: remoteURL.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+            task.didReceive(URLResponse(url: task.request.url ?? remoteURL, mimeType: mimeType, expectedContentLength: data.count, textEncodingName: nil))
+            task.didReceive(data)
+            task.didFinish()
+        }
+    }
+
+    static func sniffedImageMIMEType(_ data: Data) -> String? {
+        let head = data.prefix(512)
+        if head.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return "image/png" }
+        if head.starts(with: [0xFF, 0xD8, 0xFF]) { return "image/jpeg" }
+        if head.starts(with: Array("GIF8".utf8)) { return "image/gif" }
+        if let text = String(data: head, encoding: .utf8)?.lowercased(), text.contains("<svg") { return "image/svg+xml" }
+        return nil
     }
 
     func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {

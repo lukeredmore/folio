@@ -10,6 +10,8 @@ extension EditorSettingsView {
             || viewModel.useSSHAuthForMedia
             || !viewModel.mediaSSHIdentityFile.isEmpty
             || !viewModel.mediaSSHUser.isEmpty
+            || !viewModel.webSessionCookieFile.isEmpty
+            || !viewModel.trustedEmbedDomains.isEmpty
 
         settingsCard(
             title: "REMOTE MEDIA & AUTHENTICATION",
@@ -44,6 +46,49 @@ extension EditorSettingsView {
 
                     Text(
                         "Replaces the start of the `curl` command used to fetch `http://`, `https://`, `sftp://`, and `scp://` images. Add auth cookies (`-b`), headers (`-H`), or paste a browser \"Copy as cURL\" snippet; Folio appends the image URL automatically."
+                    )
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Divider().opacity(0.5)
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Session Cookie File")
+                        .font(.system(size: 12, weight: .medium))
+                    TextField("~/path/to/cookies.txt (Netscape format)", text: $viewModel.webSessionCookieFile)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5, design: .monospaced))
+                    Text("Trusted Embed Domains")
+                        .font(.system(size: 12, weight: .medium))
+                    TextField("example.com, intranet.example", text: $viewModel.trustedEmbedDomains)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5, design: .monospaced))
+                    Text(
+                        "Folio sends the cookie file with `http(s)` images (`curl -b`). Wiki embeds and images on trusted domains (and their subdomains) load live with it; others show as link cards."
+                    )
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Divider().opacity(0.5)
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Wiki Base URL")
+                        .font(.system(size: 12, weight: .medium))
+                    TextField("https://wiki.example.com", text: $viewModel.wikiBaseURL)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5, design: .monospaced))
+                    Text("Wiki Embed Templates")
+                        .font(.system(size: 12, weight: .medium))
+                    TextEditor(text: $viewModel.wikiEmbedTemplates)
+                        .font(.system(size: 11, design: .monospaced))
+                        .frame(minHeight: 70)
+                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.secondary.opacity(0.3)))
+                    Text(
+                        "One macro per line: `key = page|image|link url [height]`. `key` is a macro name, or `macro:name` for a macro's `name` parameter. `{param}` fills a macro parameter, `{param*}` inserts it unescaped, and `{args.key}` reads `args=\"key=value|…\"`. Example: `transclude:Status.Badge = image https://status.example.com/{args.service}.svg`"
                     )
                     .font(.system(size: 10.5))
                     .foregroundColor(.secondary)

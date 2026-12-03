@@ -117,6 +117,12 @@ public struct HybridMarkdownEditorRepresentable: NSViewRepresentable {
         )
         NotificationCenter.default.addObserver(
             context.coordinator,
+            selector: #selector(Coordinator.webSessionDidChange(_:)),
+            name: FolioWebSession.didChangeNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            context.coordinator,
             selector: #selector(Coordinator.latexProjectDidUpdate(_:)),
             name: LaTeXProjectContext.didUpdateNotification,
             object: nil

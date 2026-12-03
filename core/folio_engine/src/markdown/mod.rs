@@ -11,6 +11,7 @@ pub mod newline;
 pub mod syntax;
 pub mod tables;
 pub mod types;
+pub mod wiki_blocks;
 pub mod xml_attr;
 
 pub use analyzer::{analyze_markdown_document, analyze_markdown_document_with_options};
@@ -41,4 +42,5 @@ pub use types::{
     HtmlInlineTagKind, MarkdownAnalysis, MarkdownBlockDecoration, MarkdownBlockDecorationKind,
     NewlineAction, OutlineHeadingItem, SyntaxFoldSpan, SyntaxTokenKind, TaskCheckboxSpan,
 };
+pub use wiki_blocks::{scan_wiki_blocks, WikiBlockLines};
 pub use xml_attr::extract_xml_attr;

@@ -94,6 +94,11 @@ extension EditorWorkspaceViewModel {
         self.useSSHAuthForMedia = resolvedDefaults.bool(forKey: Self.mediaUseSSHAuthDefaultsKey)
         self.mediaSSHIdentityFile = resolvedDefaults.string(forKey: Self.mediaSSHIdentityFileDefaultsKey) ?? ""
         self.mediaSSHUser = resolvedDefaults.string(forKey: Self.mediaSSHUserDefaultsKey) ?? ""
+        self.webSessionCookieFile = resolvedDefaults.string(forKey: Self.webSessionCookieFileDefaultsKey) ?? ""
+        self.trustedEmbedDomains = resolvedDefaults.string(forKey: Self.trustedEmbedDomainsDefaultsKey) ?? ""
+        self.wikiBaseURL = resolvedDefaults.string(forKey: Self.wikiBaseURLDefaultsKey) ?? ""
+        self.wikiEmbedTemplates = resolvedDefaults.string(forKey: Self.wikiEmbedTemplatesDefaultsKey) ?? ""
+        self.syncWebSession()
         FolioMediaImageCache.shared.curlCommandPrefix = self.mediaCurlCommandPrefix
         self.syncMediaSSHAuthConfig()
 

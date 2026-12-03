@@ -173,6 +173,7 @@ _EDITOR_TESTS = [
     "Tests/FolioTests/RemoteGIFAndVideoMediaTests.swift",
     "Tests/FolioTests/RichMediaAndHtmlTests.swift",
     "Tests/FolioTests/WideTableLayoutTests.swift",
+    "Tests/FolioTests/WikiBlockMarkupTests.swift",
 ]
 
 _LATEX_TESTS = [

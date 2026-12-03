@@ -44,6 +44,7 @@ use super::tables::{
     is_gfm_table_candidate_line, is_gfm_table_delimiter_row, mask_table_pipes_for_cmark,
     parse_delimiter_alignments, parse_table_row_spans, split_gfm_table_cells,
 };
+use super::wiki_blocks::scan_wiki_blocks;
 
 #[derive(Clone, Default)]
 struct ContainerCtx {
@@ -120,7 +121,14 @@ pub fn parse_markdown_syntax(
                 attach_extensions(parser, DEFAULT_GFM_EXTENSIONS);
                 cmark_parser_feed(parser, masked.as_ptr() as *const c_char, masked.len());
                 let doc = cmark_parser_finish(parser);
-                let code_or_html_mask = collect_code_and_html_mask(doc, markdown, &line_index);
+                let mut code_or_html_mask = collect_code_and_html_mask(doc, markdown, &line_index);
+                for wiki in scan_wiki_blocks(markdown, &line_index, &code_or_html_mask) {
+                    emit_webview_block(wiki.start_line, wiki.end_line, false, true, &mut state);
+                    for ln in wiki.start_line..=wiki.end_line {
+                        state.extension_leaf_mask[ln as usize] = true;
+                        code_or_html_mask[ln as usize] = true;
+                    }
+                }
                 prescan_display_math_and_svg_blocks(
                     markdown,
                     &line_index,
@@ -465,6 +473,19 @@ unsafe fn visit_html_block_node(
         return;
     }
     let el = resolve_html_block_end_line(state.markdown, state.line_index, sl, reported_el);
+    emit_webview_block(sl, el, ctx.bq_depth > 0, false, state);
+}
+
+/// Pushes an HTML block for lines `sl..=el`, and the per-line fallback blocks that style its
+/// source while the caret is in it. `always_webview` blocks (front matter and XWiki macro
+/// groups) render in the web view; others render there when the classifier accepts them.
+unsafe fn emit_webview_block(
+    sl: u32,
+    el: u32,
+    in_blockquote: bool,
+    always_webview: bool,
+    state: &mut CstBuildState<'_>,
+) {
     let (Some(s_info), Some(e_info)) = (state.line_index.line(sl), state.line_index.line(el))
     else {
         return;
@@ -472,12 +493,13 @@ unsafe fn visit_html_block_node(
     mark_covered(&mut state.covered_lines, sl, el);
     let byte_range = s_info.byte_range.start..e_info.byte_range.end;
     let content_range = s_info.content_byte_range.start..e_info.content_byte_range.end;
-    let renders_in_webview = html_block_renders_in_webview(&state.markdown[content_range.clone()]);
+    let renders_in_webview =
+        always_webview || html_block_renders_in_webview(&state.markdown[content_range.clone()]);
     state.blocks.push(SyntaxBlock {
         start_line: sl,
         end_line: el,
         prefix_max_end_line: 0,
-        in_blockquote: ctx.bq_depth > 0,
+        in_blockquote,
         in_webview_html_block: false,
         byte_range,
         content_byte_range: content_range,
@@ -492,7 +514,7 @@ unsafe fn visit_html_block_node(
         else {
             continue;
         };
-        scan_html_block_fallback_line(info, renders_in_webview, ctx.bq_depth > 0, state);
+        scan_html_block_fallback_line(info, renders_in_webview, in_blockquote, state);
     }
 }
 
@@ -781,6 +803,9 @@ unsafe fn visit_setext_heading_node(
     ctx: &ContainerCtx,
     state: &mut CstBuildState<'_>,
 ) {
+    if state.extension_leaf_mask[sl as usize] {
+        return;
+    }
     let actual_sl = peel_leading_link_ref_defs(sl, el.saturating_sub(1), ctx, state);
     if actual_sl >= el {
         emit_orphaned_setext_underline(el, ctx, state);

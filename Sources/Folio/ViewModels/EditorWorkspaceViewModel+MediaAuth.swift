@@ -26,6 +26,10 @@ extension EditorWorkspaceViewModel {
     public static let mediaUseSSHAuthDefaultsKey = "Folio.MediaUseSSHAuth.v1"
     public static let mediaSSHIdentityFileDefaultsKey = "Folio.MediaSSHIdentityFile.v1"
     public static let mediaSSHUserDefaultsKey = "Folio.MediaSSHUser.v1"
+    public static let webSessionCookieFileDefaultsKey = "Folio.WebSessionCookieFile.v1"
+    public static let trustedEmbedDomainsDefaultsKey = "Folio.TrustedEmbedDomains.v1"
+    public static let wikiBaseURLDefaultsKey = "Folio.WikiBaseURL.v1"
+    public static let wikiEmbedTemplatesDefaultsKey = "Folio.WikiEmbedTemplates.v1"
     public static let showSidebarDefaultsKey = "Folio.ShowSidebar.v1"
     public static let activeSidebarTabDefaultsKey = "Folio.ActiveSidebarTab.v1"
     public static let fileDisplayStyleDefaultsKey = "Folio.FileDisplayStyle.v1"
@@ -44,6 +48,8 @@ extension EditorWorkspaceViewModel {
         useSSHAuthForMedia = false
         mediaSSHIdentityFile = ""
         mediaSSHUser = ""
+        webSessionCookieFile = ""
+        trustedEmbedDomains = ""
     }
 
     public func reloadRemoteMediaImages() {
@@ -58,6 +64,23 @@ extension EditorWorkspaceViewModel {
             user: mediaSSHUser,
             mounts: remoteWorkspaceManager.mounts
         )
+    }
+
+    /// Applies the cookie file, trusted domains, wiki base URL, and embed templates, and refetches
+    /// remote images when they changed.
+    public func syncWebSession() {
+        let settings = FolioWebSessionSettings(
+            cookieFilePath: webSessionCookieFile,
+            trustedDomains: FolioWebSessionSettings.domains(from: trustedEmbedDomains),
+            wikiBaseURL: wikiBaseURL,
+            embedTemplates: FolioEmbedTemplate.parse(wikiEmbedTemplates)
+        )
+        guard FolioWebSession.shared.settings != settings else { return }
+        let cookiesChanged = FolioWebSession.shared.settings.cookieFilePath != settings.cookieFilePath
+        FolioWebSession.shared.settings = settings
+        if cookiesChanged {
+            FolioMediaImageCache.shared.clearRemoteCache()
+        }
     }
 
     public func applySSHAuthFromMount(_ mount: RemoteMountSpec) {
