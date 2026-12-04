@@ -65,6 +65,29 @@ fn ranges_overlap(a: &Range<usize>, b: &Range<usize>) -> bool {
     a.start < b.end && b.start < a.end
 }
 
+fn normalize_ranges(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    ranges.retain(|r| r.start < r.end);
+    ranges.sort_unstable_by(|a, b| a.start.cmp(&b.start).then_with(|| a.end.cmp(&b.end)));
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        if let Some(last) = merged.last_mut() {
+            if range.start <= last.end {
+                last.end = last.end.max(range.end);
+                continue;
+            }
+        }
+        merged.push(range);
+    }
+    merged
+}
+
+fn overlaps_sorted_ranges(sorted_disjoint: &[Range<usize>], target: &Range<usize>) -> bool {
+    let idx = sorted_disjoint.partition_point(|r| r.end <= target.start);
+    sorted_disjoint
+        .get(idx)
+        .is_some_and(|r| ranges_overlap(r, target))
+}
+
 pub(crate) fn run_inline_postpasses(
     markdown: &str,
     line_index: &LineIndex,
@@ -87,11 +110,9 @@ pub(crate) fn run_inline_postpasses(
     }
 
     if !math_spans.is_empty() {
-        block_inlines.retain(|inl| {
-            !math_spans
-                .iter()
-                .any(|m| ranges_overlap(&inl.full_bytes, &m.full_bytes))
-        });
+        let math_ranges =
+            normalize_ranges(math_spans.iter().map(|m| m.full_bytes.clone()).collect());
+        block_inlines.retain(|inl| !overlaps_sorted_ranges(&math_ranges, &inl.full_bytes));
         block_inlines.extend(math_spans);
     }
 
@@ -150,7 +171,7 @@ fn build_math_exclusion_ranges(inlines: &[SyntaxInline]) -> Vec<Range<usize>> {
             _ => {}
         }
     }
-    ranges
+    normalize_ranges(ranges)
 }
 
 fn build_post_math_exclusion_ranges(inlines: &[SyntaxInline]) -> Vec<Range<usize>> {
@@ -179,7 +200,7 @@ fn build_post_math_exclusion_ranges(inlines: &[SyntaxInline]) -> Vec<Range<usize
             _ => {}
         }
     }
-    ranges
+    normalize_ranges(ranges)
 }
 
 fn mask_line_exclusions(
@@ -189,13 +210,14 @@ fn mask_line_exclusions(
     exclusions: &[Range<usize>],
 ) -> Vec<u8> {
     let mut buf = line_bytes.to_vec();
-    let line_range = line_start..line_end;
-    for ex in exclusions {
-        if ranges_overlap(&line_range, ex) {
-            let s = ex.start.max(line_start) - line_start;
-            let e = ex.end.min(line_end) - line_start;
-            buf[s..e].fill(b'x');
+    let start_idx = exclusions.partition_point(|ex| ex.end <= line_start);
+    for ex in &exclusions[start_idx..] {
+        if ex.start >= line_end {
+            break;
         }
+        let s = ex.start.max(line_start) - line_start;
+        let e = ex.end.min(line_end) - line_start;
+        buf[s..e].fill(b'x');
     }
     buf
 }
@@ -353,21 +375,23 @@ fn find_highlight_close(masked: &[u8], raw: &[u8], from: usize) -> HighlightClos
 }
 
 pub(crate) fn build_whitespace_exclusions(inlines: &[SyntaxInline]) -> Vec<Range<usize>> {
-    inlines
-        .iter()
-        .filter_map(|inl| match &inl.kind {
-            SyntaxInlineKind::Code { .. }
-            | SyntaxInlineKind::Math { .. }
-            | SyntaxInlineKind::HtmlBr
-            | SyntaxInlineKind::HtmlSvg { .. }
-            | SyntaxInlineKind::HtmlMedia { .. }
-            | SyntaxInlineKind::HtmlStandaloneFold { .. } => Some(inl.full_bytes.clone()),
-            SyntaxInlineKind::HtmlPaired {
-                tag: HtmlInlineTagKind::Code,
-            } => Some(inl.full_bytes.clone()),
-            _ => None,
-        })
-        .collect()
+    normalize_ranges(
+        inlines
+            .iter()
+            .filter_map(|inl| match &inl.kind {
+                SyntaxInlineKind::Code { .. }
+                | SyntaxInlineKind::Math { .. }
+                | SyntaxInlineKind::HtmlBr
+                | SyntaxInlineKind::HtmlSvg { .. }
+                | SyntaxInlineKind::HtmlMedia { .. }
+                | SyntaxInlineKind::HtmlStandaloneFold { .. } => Some(inl.full_bytes.clone()),
+                SyntaxInlineKind::HtmlPaired {
+                    tag: HtmlInlineTagKind::Code,
+                } => Some(inl.full_bytes.clone()),
+                _ => None,
+            })
+            .collect(),
+    )
 }
 
 const fn can_join_prose_lines(curr: ProseLineKind, next: ProseLineKind) -> bool {
@@ -485,6 +509,7 @@ fn collect_range_space_runs(
 ) {
     let (joined_from_prev, joined_to_next, in_webview_html_block) = flags;
     let (s, e) = (range.start, range.end);
+    let mut ex_idx = exclusions.partition_point(|ex| ex.end <= s);
     let mut i = s;
     while i < e {
         if !matches!(bytes[i], b' ' | b'\t') {
@@ -496,7 +521,13 @@ fn collect_range_space_runs(
             i += 1;
         }
         let run = run_start..i;
-        if exclusions.iter().any(|ex| ranges_overlap(&run, ex)) {
+        while ex_idx < exclusions.len() && exclusions[ex_idx].end <= run.start {
+            ex_idx += 1;
+        }
+        if exclusions
+            .get(ex_idx)
+            .is_some_and(|ex| ranges_overlap(&run, ex))
+        {
             continue;
         }
         if (run_start == s && joined_from_prev) || (i == e && joined_to_next) {
