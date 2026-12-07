@@ -18,6 +18,7 @@ public protocol HybridMarkdownWorkspaceDelegate: AnyObject {
     func redo()
     func openFile(at url: URL)
     func updateSelectionStats(selectedRange: NSRange, direction: SelectionDirection?)
+    func updateSelectionTooltipAnchor(for selectedRange: NSRange?, direction: SelectionDirection?)
     func comment(atCharacterIndex charIndex: Int) -> SelectionComment?
     func handleCommentHighlightClick(_ comment: SelectionComment)
     func beginCommentOnCurrentSelection(for explicitRange: NSRange?)

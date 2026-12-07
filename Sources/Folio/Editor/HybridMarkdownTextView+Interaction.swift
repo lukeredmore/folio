@@ -61,7 +61,7 @@ extension HybridMarkdownTextView {
 
     public override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        if let hoveredComment = comment(at: point) {
+        if NSEvent.pressedMouseButtons == 0, let hoveredComment = comment(at: point) {
             let tip = hoveredComment.commentText
             if self.toolTip != tip {
                 self.toolTip = tip
@@ -219,6 +219,7 @@ extension HybridMarkdownTextView {
         }
         super.mouseDown(with: event)
         mouseSelectionAnchorCharIndex = nil
+        workspaceViewModel?.updateSelectionTooltipAnchor(for: nil, direction: nil)
 
         if self.selectedRange().length == 0 {
             if let clickedComment = clickedCommentBeforeDrag {
