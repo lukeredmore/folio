@@ -244,16 +244,24 @@ public struct SSHRemoteTransport: RemoteFileTransport {
         """
     }
 
-    public func pushFile(content: String, relativePath: String, for mount: RemoteMountSpec) async throws -> TimeInterval {
-        let targetFileExpr: String
+    /// Returns the remote path for a mount-relative path.
+    /// A file mount maps its own name to `remotePath` and any other name to a sibling of it.
+    package static func remoteTargetPath(relativePath: String, for mount: RemoteMountSpec) -> String {
+        let cleanRel = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         switch mount.targetKind {
-        case .file:
-            targetFileExpr = Self.shellEscapePath(mount.remotePath)
         case .folder:
-            let cleanRel = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            let combined = (mount.remotePath as NSString).appendingPathComponent(cleanRel)
-            targetFileExpr = Self.shellEscapePath(combined)
+            return (mount.remotePath as NSString).appendingPathComponent(cleanRel)
+        case .file:
+            let remoteFile = mount.remotePath as NSString
+            if cleanRel.isEmpty || cleanRel == remoteFile.lastPathComponent {
+                return mount.remotePath
+            }
+            return (remoteFile.deletingLastPathComponent as NSString).appendingPathComponent(cleanRel)
         }
+    }
+
+    public func pushFile(content: String, relativePath: String, for mount: RemoteMountSpec) async throws -> TimeInterval {
+        let targetFileExpr = Self.shellEscapePath(Self.remoteTargetPath(relativePath: relativePath, for: mount))
 
         let b64Payload = Data(content.utf8).base64EncodedString()
         let remoteScript = Self.makePushRemoteScript(targetFileExpr: targetFileExpr)
@@ -271,15 +279,7 @@ public struct SSHRemoteTransport: RemoteFileTransport {
     }
 
     public func deleteFile(relativePath: String, for mount: RemoteMountSpec) async throws {
-        let targetFileExpr: String
-        switch mount.targetKind {
-        case .file:
-            targetFileExpr = Self.shellEscapePath(mount.remotePath)
-        case .folder:
-            let cleanRel = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            let combined = (mount.remotePath as NSString).appendingPathComponent(cleanRel)
-            targetFileExpr = Self.shellEscapePath(combined)
-        }
+        let targetFileExpr = Self.shellEscapePath(Self.remoteTargetPath(relativePath: relativePath, for: mount))
 
         let remoteScript = "rm -f \(targetFileExpr)"
         let (_, stderr, status) = try await runSSHScript(for: mount, script: remoteScript)

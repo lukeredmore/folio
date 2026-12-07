@@ -125,7 +125,9 @@ extension EditorWorkspaceViewModel {
             }
         }
 
-        guard clampedRange.length > 0 else {
+        // A rail that follows the drag head sits under the pointer and swaps its cursor.
+        let isMouseSelecting = activeTextView?.mouseSelectionAnchorCharIndex != nil
+        guard clampedRange.length > 0, !isMouseSelecting else {
             if selectionTooltipAnchor != nil {
                 selectionTooltipAnchor = nil
             }
