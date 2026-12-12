@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 public struct QuickOpenModalView: View {
-    @ObservedObject var viewModel: EditorWorkspaceViewModel
+    @Bindable var viewModel: EditorWorkspaceViewModel
     @FocusState private var isSearchFocused: Bool
 
     public init(viewModel: EditorWorkspaceViewModel) {
@@ -188,7 +188,7 @@ public struct QuickOpenModalView: View {
 }
 
 public struct WordCountPopoverView: View {
-    @ObservedObject var viewModel: EditorWorkspaceViewModel
+    let viewModel: EditorWorkspaceViewModel
 
     public init(viewModel: EditorWorkspaceViewModel) {
         self.viewModel = viewModel
@@ -262,7 +262,7 @@ public struct WordCountPopoverView: View {
 }
 
 public struct InsertTableModalView: View {
-    @ObservedObject var viewModel: EditorWorkspaceViewModel
+    let viewModel: EditorWorkspaceViewModel
     @State private var rows: Int = 3
     @State private var columns: Int = 3
 

@@ -184,17 +184,4 @@ extension EditorWorkspaceViewModel {
     func isShowing(_ url: URL) -> Bool {
         currentFileURL?.standardizedFileURL == url.standardizedFileURL
     }
-
-    // MARK: - App-Wide Preferences
-
-    /// Copies a preference that this window just changed to every other open window.
-    func sharePreference<Value: Equatable>(_ keyPath: ReferenceWritableKeyPath<EditorWorkspaceViewModel, Value>) {
-        guard !isRestoringState, !isApplyingSharedPreference, let registry = windowRegistry else { return }
-        let value = self[keyPath: keyPath]
-        for other in registry.viewModels where other !== self && other[keyPath: keyPath] != value {
-            other.isApplyingSharedPreference = true
-            other[keyPath: keyPath] = value
-            other.isApplyingSharedPreference = false
-        }
-    }
 }

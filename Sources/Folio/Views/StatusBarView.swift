@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 public struct StatusBarView: View {
-    @ObservedObject var viewModel: EditorWorkspaceViewModel
+    @Bindable var viewModel: EditorWorkspaceViewModel
     @ObservedObject var remoteManager: RemoteWorkspaceManager
 
     public init(viewModel: EditorWorkspaceViewModel) {

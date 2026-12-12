@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Root view of one document window or tab. It owns the window's view model.
 struct DocumentWindowRoot: View {
-    @StateObject private var viewModel: EditorWorkspaceViewModel
+    @State private var viewModel: EditorWorkspaceViewModel
     @Environment(\.openWindow) private var openWindow
     private let registry: DocumentWindowRegistry
     private let onAppear: (EditorWorkspaceViewModel) -> Void
@@ -15,7 +15,7 @@ struct DocumentWindowRoot: View {
     ) {
         self.registry = registry
         self.onAppear = onAppear
-        _viewModel = StateObject(wrappedValue: registry.makeViewModel(for: value))
+        _viewModel = State(initialValue: registry.makeViewModel(for: value))
     }
 
     var body: some View {

@@ -7,7 +7,7 @@ import SwiftUI
 /// native tab bar, even when the editor canvas behind it bleeds under the toolbar.
 struct DocumentBannerStack: View {
     static let layoutRegionIdentifier = "DocumentBannerStack"
-    @ObservedObject var viewModel: EditorWorkspaceViewModel
+    let viewModel: EditorWorkspaceViewModel
 
     var body: some View {
         VStack(spacing: 0) {

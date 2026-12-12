@@ -10,7 +10,7 @@ public enum SelectionTooltipActionKind: String, CaseIterable, Identifiable, Send
 }
 
 public struct SelectionActionTooltipView: View {
-    @ObservedObject var viewModel: EditorWorkspaceViewModel
+    @Bindable var viewModel: EditorWorkspaceViewModel
     let anchor: SelectionTooltipAnchor
 
     @FocusState private var isCommentFieldFocused: Bool

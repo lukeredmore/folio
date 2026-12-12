@@ -5,7 +5,7 @@ import SwiftUI
 
 /// Headline and resolution actions for an external edit that overlaps unsaved local edits.
 struct DocumentConflictTooltipBody: View {
-    @ObservedObject var viewModel: EditorWorkspaceViewModel
+    let viewModel: EditorWorkspaceViewModel
     let conflict: DocumentConflict
 
     var body: some View {
@@ -42,7 +42,7 @@ struct DocumentConflictTooltipBody: View {
 }
 
 public struct ExternalUpdateDiffModalView: View {
-    @ObservedObject var viewModel: EditorWorkspaceViewModel
+    let viewModel: EditorWorkspaceViewModel
 
     public init(viewModel: EditorWorkspaceViewModel) {
         self.viewModel = viewModel

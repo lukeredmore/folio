@@ -27,7 +27,7 @@ enum PersistenceTooltipContent {
 struct ExternalUpdateTooltipView: View {
     static let layoutRegionIdentifier = "ExternalUpdateTooltip"
     static let arrowHeight: CGFloat = 6
-    @ObservedObject var viewModel: EditorWorkspaceViewModel
+    let viewModel: EditorWorkspaceViewModel
     let content: PersistenceTooltipContent
     let arrowCenterX: CGFloat
 
@@ -61,7 +61,7 @@ struct ExternalUpdateTooltipView: View {
 
 /// Headline, dismiss button, and actions for an external update that merged cleanly.
 private struct ExternalUpdateTooltipBody: View {
-    @ObservedObject var viewModel: EditorWorkspaceViewModel
+    let viewModel: EditorWorkspaceViewModel
     let notice: ExternalUpdateNotice
 
     var body: some View {
@@ -141,7 +141,7 @@ struct ExternalUpdateTooltipHost: NSViewRepresentable {
 
 /// Places the tooltip above the autosave indicator, inside the column's horizontal bounds.
 struct ExternalUpdateTooltipOverlay: View {
-    @ObservedObject var viewModel: EditorWorkspaceViewModel
+    let viewModel: EditorWorkspaceViewModel
     let anchor: Anchor<CGRect>?
     private let cardWidth: CGFloat = 340
     private let gap: CGFloat = 4

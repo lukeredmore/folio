@@ -209,6 +209,7 @@ _WORKSPACE_TESTS = [
     "Tests/FolioTests/ThemeAndTypographyTests.swift",
     "Tests/FolioTests/WorkspaceFileDeletionTests.swift",
     "Tests/FolioTests/WorkspaceFileWatcherLimitsTests.swift",
+    "Tests/FolioTests/WorkspaceObservableStoresTests.swift",
 ]
 
 # Shared test fixtures and assertions for editor/styler/LaTeX tests. Compiled once and cached.
