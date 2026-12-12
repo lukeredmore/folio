@@ -57,7 +57,7 @@ public final class FolioCLIManager {
         return "/Applications/Folio.app"
     }
 
-    /// Installs the launcher on the first release launch. Dev builds never install it on their own.
+    /// Installs or refreshes the launcher on release launch. Dev builds never install it on their own.
     @discardableResult
     public func setupCLIOnFirstLaunchIfNeeded(
         candidateBinDirs: [URL]? = nil,
@@ -67,12 +67,18 @@ public final class FolioCLIManager {
         identity: FolioAppIdentity = .current
     ) -> URL? {
         guard identity.isRelease else { return nil }
+        let bundlePath = Self.resolveAppBundlePath(explicitBundleURL: appBundleURL)
+        let expectedContent = Self.generateCLIScript(
+            fallbackAppBundlePath: bundlePath,
+            queueFilePath: queueFileURL?.path,
+            bundleIdentifier: identity.bundleIdentifier
+        )
         let alreadyInstalled = userDefaults.bool(forKey: Self.cliInstalledDefaultsKey)
         if alreadyInstalled,
             let existingPath = userDefaults.string(forKey: Self.cliInstalledPathDefaultsKey),
             FileManager.default.isExecutableFile(atPath: existingPath),
             let content = try? String(contentsOfFile: existingPath, encoding: .utf8),
-            content.contains(Self.cliScriptMarker)
+            content == expectedContent
         {
             return URL(fileURLWithPath: existingPath)
         }
@@ -205,17 +211,5 @@ public final class FolioCLIManager {
             return nil
         }
         duplicate?.cancel()
-    }
-
-    public func startListeningForCLIOpenSignal(
-        queueFileURL: URL = defaultQueueFileURL,
-        onOpenPaths: @escaping @MainActor ([String]) -> Void
-    ) {
-        startListeningForCLIOpenRequests(queueFileURL: queueFileURL) { requests in
-            let paths = requests.flatMap(\.paths)
-            if !paths.isEmpty {
-                onOpenPaths(paths)
-            }
-        }
     }
 }

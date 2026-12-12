@@ -83,11 +83,12 @@ fn compute_unordered_or_task_newline(
     let after_bullet = &after_ws[bullet_ws_end..];
 
     // Check task list: [ ], [x], [X] followed by whitespace
-    if after_bullet.len() >= 4 {
-        let box_part = &after_bullet[..3];
-        if (box_part == "[ ]" || box_part == "[x]" || box_part == "[X]")
-            && after_bullet[3..].starts_with([' ', '\t'])
-        {
+    if let Some(after_box) = after_bullet
+        .strip_prefix("[ ]")
+        .or_else(|| after_bullet.strip_prefix("[x]"))
+        .or_else(|| after_bullet.strip_prefix("[X]"))
+    {
+        if after_box.starts_with([' ', '\t']) {
             let mut box_ws_end = 3;
             let ab_bytes = after_bullet.as_bytes();
             while box_ws_end < ab_bytes.len()
@@ -123,7 +124,7 @@ pub fn replace_code_fence_language(
     fence_start_byte_offset: usize,
     new_language: &str,
 ) -> Option<String> {
-    if fence_start_byte_offset >= text.len() {
+    if fence_start_byte_offset >= text.len() || !text.is_char_boundary(fence_start_byte_offset) {
         return None;
     }
     let rest = &text[fence_start_byte_offset..];

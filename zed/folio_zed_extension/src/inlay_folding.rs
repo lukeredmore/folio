@@ -1,6 +1,6 @@
 use folio_engine::markdown::{
-    analyze_markdown_document_with_options, HtmlInlineTagKind, MarkdownBlockDecoration,
-    MarkdownBlockDecorationKind as Kind, SyntaxFoldSpan, SyntaxTokenKind,
+    HtmlInlineTagKind, MarkdownBlockDecoration, MarkdownBlockDecorationKind as Kind,
+    SyntaxFoldSpan, SyntaxTokenKind,
 };
 use folio_engine::math::plain_text_summary;
 use std::ops::Range;
@@ -264,33 +264,4 @@ fn translate_rich_media_decoration(kind: &Kind, range: Range<usize>) -> Option<Z
         }),
         _ => None,
     }
-}
-
-/// Runs a full pass over a buffer snapshot and returns Zed folds and block decorations.
-pub fn analyze_buffer_for_zed(
-    text: &str,
-    cursor_byte_range: Range<usize>,
-    is_dark: bool,
-) -> (Vec<ZedFoldRange>, Vec<ZedBlockDecoration>) {
-    analyze_buffer_for_zed_with_options(text, cursor_byte_range, is_dark, true)
-}
-
-/// Runs a full pass over a buffer snapshot with explicit `pretty_mode` control.
-pub fn analyze_buffer_for_zed_with_options(
-    text: &str,
-    cursor_byte_range: Range<usize>,
-    is_dark: bool,
-    pretty_mode: bool,
-) -> (Vec<ZedFoldRange>, Vec<ZedBlockDecoration>) {
-    let analysis = analyze_markdown_document_with_options(
-        text,
-        cursor_byte_range.start,
-        false,
-        false,
-        pretty_mode,
-        is_dark,
-    );
-    let folds = compute_zed_folds(&analysis.syntax_fold_spans, &analysis.block_decorations);
-    let blocks = translate_block_decorations(&analysis.block_decorations, is_dark);
-    (folds, blocks)
 }

@@ -194,6 +194,14 @@ public final class EditorWorkspaceViewModel: ObservableObject, HybridMarkdownWor
         }
     }
 
+    public enum UnsavedSwitchDecision: Equatable, Sendable {
+        case save
+        case discard
+        case cancel
+    }
+    /// Optional hook to confirm leaving an unsaved file when `autoSaveEnabled` is false.
+    @ObservationIgnored public var confirmUnsavedFileSwitch: ((URL) -> UnsavedSwitchDecision)?
+
     public var externalHighlightDurationNanoseconds: UInt64 {
         get { document.externalHighlightDurationNanoseconds }
         set { document.externalHighlightDurationNanoseconds = newValue }
@@ -298,7 +306,7 @@ public final class EditorWorkspaceViewModel: ObservableObject, HybridMarkdownWor
         set { document.perfCounters = newValue }
     }
 
-    var pendingRemoteUploads: [URL: String] {
+    var pendingRemoteUploads: [URL: String?] {
         get { document.pendingRemoteUploads }
         set { document.pendingRemoteUploads = newValue }
     }

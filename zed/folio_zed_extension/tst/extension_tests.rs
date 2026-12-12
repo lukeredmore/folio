@@ -316,3 +316,21 @@ fn test_back_to_back_buffer_calls_cache_frame_and_compute_multiline_rows() {
     assert_eq!(ext.evaluation_count(), 3);
     assert!(raw_decs.inline_folds.is_empty());
 }
+
+#[test]
+fn test_html_inline_highlights_preserve_bold_italic_and_code() {
+    let mut ext = FolioZedExtension::new();
+    let doc = "Title\n<b>bold</b> <i>italic</i> <code>code</code>\n";
+    let hl = ext
+        .editor_highlights_for_buffer("Markdown".into(), doc.into(), 0)
+        .unwrap();
+    assert!(hl
+        .text_highlights
+        .iter()
+        .any(|h| h.font_weight == Some(700)));
+    assert!(hl.text_highlights.iter().any(|h| h.italic));
+    assert!(hl
+        .text_highlights
+        .iter()
+        .any(|h| h.color.is_some() && h.background_color.is_some()));
+}

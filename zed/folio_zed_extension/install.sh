@@ -2,10 +2,11 @@
 # Installs the packaged extension archive into Zed. Run with: bazel run //:install_zed_extension
 set -euo pipefail
 
-ARCHIVE="$1"
+ARCHIVE="${1:?usage: install.sh <archive.tar.gz>}"
 ZED_EXTENSIONS_DIR="${ZED_EXTENSIONS_DIR:-${HOME}/Library/Application Support/Zed/extensions}"
 INSTALL_DIR="${ZED_EXTENSIONS_DIR}/installed/folio-markdown-outline"
 
+rm -rf "${INSTALL_DIR}"
 mkdir -p "${INSTALL_DIR}"
 tar -xmzf "${ARCHIVE}" -C "${INSTALL_DIR}"
 

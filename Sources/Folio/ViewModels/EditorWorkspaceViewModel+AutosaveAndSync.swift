@@ -10,60 +10,10 @@ extension EditorWorkspaceViewModel {
     func autoSaveOrStageCurrentDocument() {
         if let url = currentFileURL {
             if autoSaveEnabled && activeConflict == nil {
-                // Before overwriting disk, verify whether an external process modified the file since our last save
-                if let currentDiskText = try? String(contentsOf: url, encoding: .utf8),
-                    currentDiskText != lastSavedDiskContent,
-                    !recentSelfWrites.contains(currentDiskText)
-                {
-                    let mergeResult = ThreeWayDocumentMerger.merge(
-                        base: lastSavedDiskContent,
-                        local: markdownText,
-                        external: currentDiskText,
-                        fileURL: url,
-                        sourceDescription: remoteWorkspaceManager.isRemoteURL(url) ? "SSH Remote" : "Disk"
-                    )
-                    switch mergeResult {
-                    case .clean(let mergedText, let wasAutoMerged):
-                        if mergedText != markdownText {
-                            let localBeforeMerge = markdownText
-                            let diff = DocumentLineDiff.computeDiff(from: localBeforeMerge, to: mergedText)
-                            let adjustedSel = DocumentLineDiff.adjustedSelection(
-                                for: currentSelectedRange,
-                                inOldText: localBeforeMerge,
-                                toNewText: mergedText
-                            )
-                            recordUndoStep(
-                                from: localBeforeMerge,
-                                to: mergedText,
-                                previousSelection: currentSelectedRange,
-                                newSelection: adjustedSel,
-                                origin: .externalUpdate,
-                                summary: wasAutoMerged ? "Auto-merged external changes" : "External file update",
-                                allowCoalescing: false
-                            )
-                            applyProgrammaticBufferState(mergedText, selectedRange: adjustedSel)
-                            publishExternalUpdateVisualNotice(
-                                fileURL: url,
-                                previousText: localBeforeMerge,
-                                updatedText: mergedText,
-                                diff: diff,
-                                wasAutoMerged: wasAutoMerged,
-                                sourceDescription: remoteWorkspaceManager.isRemoteURL(url) ? "SSH Remote" : "Disk"
-                            )
-                        }
-                        isDirty = !performDiskWrite(mergedText, to: url)
-                    case .conflict(let conflict):
-                        activeConflict = conflict
-                        isDirty = true
-                    }
-                    persistDocumentSessionState()
-                    return
-                }
-
-                isDirty = !performDiskWrite(markdownText, to: url)
-            } else {
-                isDirty = (markdownText != lastSavedDiskContent)
+                _ = saveOrMergeCurrentFileToDisk(url: url)
+                return
             }
+            isDirty = (markdownText != lastSavedDiskContent)
         } else {
             isDirty = !autoSaveEnabled
         }
@@ -71,23 +21,136 @@ extension EditorWorkspaceViewModel {
     }
 
     @discardableResult
-    func flushPendingAutoSaveBeforeSwitchingFile() -> Bool {
-        let hadPendingTimer = hasPendingAutoSave
-        flushPendingAutoSave()
-        guard let url = currentFileURL,
-            activeConflict == nil,
-            autoSaveEnabled,
-            markdownText != lastSavedDiskContent
-        else { return true }
-        if hadPendingTimer {
-            isDirty = true
-            persistDocumentSessionState()
-            return false
+    func saveOrMergeCurrentFileToDisk(url: URL) -> Bool {
+        let isRemoteUploadPending = remoteUploadsInFlight.contains(url.standardizedFileURL)
+        if FileManager.default.fileExists(atPath: url.path) {
+            guard let diskData = try? Data(contentsOf: url),
+                let currentDiskText = String(data: diskData, encoding: .utf8)
+            else {
+                isDirty = true
+                NSSound.beep()
+                persistDocumentSessionState()
+                return false
+            }
+            let isInFlightRemoteEcho = isRemoteUploadPending && recentSelfWrites.contains(currentDiskText)
+            if currentDiskText != lastSavedDiskContent && !isInFlightRemoteEcho {
+                let source = remoteWorkspaceManager.isRemoteURL(url) ? "SSH Remote" : "Disk"
+                let mergeResult = ThreeWayDocumentMerger.merge(
+                    base: lastSavedDiskContent,
+                    local: markdownText,
+                    external: currentDiskText,
+                    fileURL: url,
+                    sourceDescription: source
+                )
+                switch mergeResult {
+                case .clean(let mergedText, let wasAutoMerged):
+                    if mergedText != markdownText {
+                        let localBeforeMerge = markdownText
+                        let diff = DocumentLineDiff.computeDiff(from: localBeforeMerge, to: mergedText)
+                        let adjustedSel = DocumentLineDiff.adjustedSelection(
+                            for: currentSelectedRange,
+                            inOldText: localBeforeMerge,
+                            toNewText: mergedText
+                        )
+                        recordUndoStep(
+                            from: localBeforeMerge,
+                            to: mergedText,
+                            previousSelection: currentSelectedRange,
+                            newSelection: adjustedSel,
+                            origin: .externalUpdate,
+                            summary: wasAutoMerged ? "Auto-merged external changes" : "External file update",
+                            allowCoalescing: false
+                        )
+                        applyProgrammaticBufferState(mergedText, selectedRange: adjustedSel)
+                        publishExternalUpdateVisualNotice(
+                            fileURL: url,
+                            previousText: localBeforeMerge,
+                            updatedText: mergedText,
+                            diff: diff,
+                            wasAutoMerged: wasAutoMerged,
+                            sourceDescription: source
+                        )
+                    }
+                    let wrote = performDiskWrite(mergedText, to: url)
+                    isDirty = !wrote
+                    persistDocumentSessionState()
+                    return wrote
+                case .conflict(let conflict):
+                    activeConflict = conflict
+                    isDirty = true
+                    persistDocumentSessionState()
+                    return false
+                }
+            }
         }
         let wrote = performDiskWrite(markdownText, to: url)
         isDirty = !wrote
         persistDocumentSessionState()
         return wrote
+    }
+
+    @discardableResult
+    func flushPendingAutoSaveBeforeSwitchingFile(allowInteractivePrompt: Bool = true) -> Bool {
+        let hadPendingTimer = hasPendingAutoSave
+        flushPendingAutoSave()
+        guard let url = currentFileURL else { return true }
+        if activeConflict != nil {
+            if allowInteractivePrompt {
+                showConflictResolverModal = true
+                return false
+            }
+            return true
+        }
+        guard markdownText != lastSavedDiskContent else { return true }
+        if !autoSaveEnabled {
+            guard allowInteractivePrompt else { return true }
+            let decision = resolveUnsavedSwitchDecision(for: url)
+            switch decision {
+            case .save:
+                let saved = saveOrMergeCurrentFileToDisk(url: url)
+                if saved {
+                    saveCompanionCommentsToDisk(for: url)
+                } else if activeConflict != nil {
+                    showConflictResolverModal = true
+                }
+                return saved
+            case .discard:
+                return true
+            case .cancel:
+                return false
+            }
+        }
+        if hadPendingTimer {
+            isDirty = true
+            persistDocumentSessionState()
+            return false
+        }
+        return saveOrMergeCurrentFileToDisk(url: url)
+    }
+
+    private func resolveUnsavedSwitchDecision(for url: URL) -> UnsavedSwitchDecision {
+        if let hook = confirmUnsavedFileSwitch {
+            return hook(url)
+        }
+        let env = ProcessInfo.processInfo.environment
+        if NSApp == nil || env["TEST_TMPDIR"] != nil || env["XCTestConfigurationFilePath"] != nil {
+            return .discard
+        }
+        let alert = NSAlert()
+        alert.messageText = "Do you want to save the changes made to “\(url.lastPathComponent)”?"
+        alert.informativeText = "Your changes will be lost if you don’t save them."
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Don’t Save")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            return .save
+        case .alertSecondButtonReturn:
+            return .cancel
+        default:
+            return .discard
+        }
     }
 
     /// Checks whether the currently open file on disk has been modified by an external process,
@@ -119,8 +182,9 @@ extension EditorWorkspaceViewModel {
             return
         }
 
-        // Also ignore asynchronous watcher echo from an older self-write that we already superseded
+        // Also ignore asynchronous watcher echo from an older self-write while a remote upload is still in flight
         if activeConflict == nil,
+            remoteUploadsInFlight.contains(currentURL.standardizedFileURL),
             diskContent != markdownText,
             recentSelfWrites.contains(diskContent),
             (markdownText == lastSavedDiskContent || recentSelfWrites.contains(lastSavedDiskContent))

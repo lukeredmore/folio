@@ -20,6 +20,21 @@ matches_expected_bundle() {
     [[ -z "${EXPECTED_BUNDLE_ID}" || "$(bundle_identifier "$1")" == "${EXPECTED_BUNDLE_ID}" ]]
 }
 
+percent_decode_path() {
+    local raw="$1" out="" i=0 len="${#1}" hex
+    while (( i < len )); do
+        if [[ "${raw:i:1}" == "%" && $(( i + 2 )) -lt "${len}" && "${raw:i+1:2}" =~ ^[0-9A-Fa-f]{2}$ ]]; then
+            hex="${raw:i+1:2}"
+            printf -v ch "\\x${hex}"
+            out+="${ch}"
+            i=$(( i + 3 ))
+        else
+            out+="${raw:i:1}"
+            i=$(( i + 1 ))
+        fi
+    done
+    printf '%s' "${out}"
+}
 # Names the Application Support folder for bundle ID $1.
 state_directory_name() {
     if [[ "$1" == "${RELEASE_BUNDLE_ID}" ]]; then echo "Folio"; else echo "Folio-$1"; fi
@@ -193,7 +208,6 @@ for arg in "$@"; do
                 continue
                 ;;
             -)
-                RAW_PATHS+=("${arg}")
                 continue
                 ;;
             -*)
@@ -215,8 +229,10 @@ ABS_PATHS=()
 if (( ${#RAW_PATHS[@]} > 0 )); then
     for raw_arg in "${RAW_PATHS[@]}"; do
         cleaned="${raw_arg}"
-        if [[ "${cleaned}" == file://* ]]; then
-            cleaned="${cleaned#file://}"
+        if [[ "${cleaned}" == file://localhost/* ]]; then
+            cleaned="$(percent_decode_path "/${cleaned#file://localhost/}")"
+        elif [[ "${cleaned}" == file://* ]]; then
+            cleaned="$(percent_decode_path "${cleaned#file://}")"
         fi
         line_suffix=""
         path_part="${cleaned}"
@@ -283,7 +299,7 @@ if (( WAIT == 1 && ${#ABS_PATHS[@]} > 0 )); then
     trap 'cleanup_wait_file; exit 143' TERM
 fi
 
-if (( ${#ABS_PATHS[@]} > 0 && (NEW_INSTANCE == 0 || WAIT == 0) )); then
+if (( ${#ABS_PATHS[@]} > 0 && NEW_INSTANCE == 0 )); then
     mkdir -p "$(dirname "${QUEUE_FILE}")"
     PAYLOAD=""
     if [[ -n "${WAIT_FILE}" ]]; then
@@ -304,7 +320,11 @@ if (( NEW_INSTANCE == 0 )); then
         for pid in ${RUNNING_PIDS}; do
             kill -USR1 "${pid}" 2>/dev/null || true
         done
-        osascript -e "tell application \"System Events\" to set frontmost of every process whose bundle identifier is \"${BUNDLE_ID}\" to true" >/dev/null 2>&1 || true
+        osascript - "${BUNDLE_ID}" >/dev/null 2>&1 <<'APPLESCRIPT' || true
+on run argv
+    tell application "System Events" to set frontmost of every process whose bundle identifier is (item 1 of argv) to true
+end run
+APPLESCRIPT
         if (( WAIT == 1 )); then
             if [[ -n "${WAIT_FILE}" ]]; then
                 wait_for_sentinel "${WAIT_FILE}" "${BUNDLE_ID}" 1

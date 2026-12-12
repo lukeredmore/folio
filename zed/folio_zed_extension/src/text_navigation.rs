@@ -1,24 +1,16 @@
+use folio_engine::markdown::{snap_boundary_left, snap_boundary_right, word_span_at};
 use std::ops::Range;
 
 /// Snap `offset` left to the nearest valid UTF-8 character boundary in `source`.
 #[must_use]
 pub fn snap_char_boundary_left(source: &str, offset: usize) -> usize {
-    let mut idx = offset.min(source.len());
-    while idx > 0 && !source.is_char_boundary(idx) {
-        idx -= 1;
-    }
-    idx
+    snap_boundary_left(source, offset)
 }
 
 /// Snap `offset` right to the nearest valid UTF-8 character boundary in `source`.
 #[must_use]
 pub fn snap_char_boundary_right(source: &str, offset: usize) -> usize {
-    let len = source.len();
-    let mut idx = offset.min(len);
-    while idx < len && !source.is_char_boundary(idx) {
-        idx += 1;
-    }
-    idx
+    snap_boundary_right(source, offset)
 }
 
 /// Find the alphanumeric/underscore word range `(start, end)` surrounding `offset`.
@@ -27,30 +19,7 @@ pub fn word_range_at(source: &str, offset: usize) -> Option<(usize, usize)> {
     if source.is_empty() || offset > source.len() {
         return None;
     }
-    let offset = snap_char_boundary_left(source, offset);
-    let is_word_char = |c: char| c.is_alphanumeric() || c == '_';
-    let before = source[..offset].chars().next_back();
-    let after = source[offset..].chars().next();
-    if !before.is_some_and(is_word_char) && !after.is_some_and(is_word_char) {
-        return None;
-    }
-    let mut start = offset;
-    for (idx, ch) in source[..offset].char_indices().rev() {
-        if is_word_char(ch) {
-            start = idx;
-        } else {
-            break;
-        }
-    }
-    let mut end = offset;
-    for (rel_idx, ch) in source[offset..].char_indices() {
-        if is_word_char(ch) {
-            end = offset + rel_idx + ch.len_utf8();
-        } else {
-            break;
-        }
-    }
-    (start < end).then_some((start, end))
+    word_span_at(source, snap_boundary_left(source, offset), "")
 }
 
 /// Compute the previous word boundary before `cursor` (for `Alt+Left` / `Alt+Backspace`).
@@ -231,7 +200,14 @@ pub(crate) fn vertical_or_horizontal_cursor(
         "up" => move_cursor_vertical(source, cursor, true),
         "down" => move_cursor_vertical(source, cursor, false),
         "home" => source[..cursor].rfind('\n').map_or(0, |idx| idx + 1),
-        "end" => source[cursor..].find('\n').map_or(len, |rel| cursor + rel),
+        "end" => {
+            let raw_end = source[cursor..].find('\n').map_or(len, |rel| cursor + rel);
+            if raw_end > cursor && source.as_bytes().get(raw_end - 1) == Some(&b'\r') {
+                raw_end - 1
+            } else {
+                raw_end
+            }
+        }
         _ => cursor,
     }
 }
@@ -239,8 +215,8 @@ pub(crate) fn vertical_or_horizontal_cursor(
 fn move_cursor_vertical(source: &str, cursor: usize, up: bool) -> usize {
     let len = source.len();
     let line_start = source[..cursor].rfind('\n').map_or(0, |idx| idx + 1);
-    let col = cursor - line_start;
-    let (target_line_start, target_line_end) = if up {
+    let char_col = source[line_start..cursor].chars().count();
+    let (target_line_start, raw_target_end) = if up {
         if line_start == 0 {
             return 0;
         }
@@ -258,6 +234,10 @@ fn move_cursor_vertical(source: &str, cursor: usize, up: bool) -> usize {
             .map_or(len, |rel| next_start + rel);
         (next_start, next_end)
     };
-    let target_len = target_line_end - target_line_start;
-    snap_char_boundary_left(source, target_line_start + col.min(target_len)).max(target_line_start)
+    let target_slice = source[target_line_start..raw_target_end].trim_end_matches('\r');
+    let byte_in_target = target_slice
+        .char_indices()
+        .nth(char_col)
+        .map_or(target_slice.len(), |(idx, _)| idx);
+    target_line_start + byte_in_target
 }

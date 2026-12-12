@@ -65,6 +65,7 @@ impl FolioZedExtension {
         cursor_offset: u32,
     ) -> Result<EditorHighlights, String> {
         if !Self::is_markdown_language(&language_name) {
+            self.cached_frame = None;
             return Ok(EditorHighlights::default());
         }
         let pos = snap_char_boundary_left(&text, (cursor_offset as usize).min(text.len()));
@@ -80,6 +81,7 @@ impl FolioZedExtension {
         cursor_offset: u32,
     ) -> Result<EditorDecorations, String> {
         if !Self::is_markdown_language(&language_name) {
+            self.cached_frame = None;
             return Ok(EditorDecorations::default());
         }
         let pos = snap_char_boundary_left(&text, (cursor_offset as usize).min(text.len()));
@@ -100,7 +102,9 @@ impl FolioZedExtension {
                 || cached.text != text
         });
         if needs_eval {
-            let frame = self.session.evaluate_buffer(&text, selection.clone());
+            let frame = self
+                .session
+                .evaluate_buffer_for_extension(&text, selection.clone());
             self.evaluation_count = self.evaluation_count.wrapping_add(1);
             self.cached_frame = Some(CachedRenderFrame {
                 text,
@@ -163,11 +167,14 @@ fn build_editor_highlights(text: &str, frame: &FolioZedRenderFrame) -> EditorHig
             } => {
                 text_highlights.push(TextHighlight {
                     range: content_range.clone().into(),
+                    color: matches!(tag, HtmlInlineTagKind::Code).then_some(inline_code_fg),
                     background_color: matches!(
                         tag,
-                        HtmlInlineTagKind::Mark | HtmlInlineTagKind::Kbd
+                        HtmlInlineTagKind::Mark | HtmlInlineTagKind::Kbd | HtmlInlineTagKind::Code
                     )
                     .then_some(code_bg),
+                    font_weight: matches!(tag, HtmlInlineTagKind::Bold).then_some(700),
+                    italic: matches!(tag, HtmlInlineTagKind::Italic),
                     underline: matches!(tag, HtmlInlineTagKind::Underline),
                     strikethrough: matches!(tag, HtmlInlineTagKind::Strikethrough),
                     ..Default::default()

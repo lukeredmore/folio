@@ -52,6 +52,9 @@ public struct DocumentConflictHunk: Identifiable, Equatable, Sendable {
         case .acceptExternal:
             return externalLines
         case .keepBoth:
+            if localLines.count > 1, localLines.last == "", !externalLines.isEmpty {
+                return Array(localLines.dropLast()) + externalLines
+            }
             return localLines + externalLines
         }
     }
@@ -133,25 +136,8 @@ public struct DocumentConflict: Identifiable, Equatable, Sendable {
                 outputLines.append(contentsOf: hunk.resolvedLines(overrideStrategy: overrideStrategy))
             }
         }
-        return outputLines.joined(separator: "\n")
-    }
-
-    /// Renders a standard Git-style conflict marker preview for inspection.
-    public var conflictMarkersPreviewText: String {
-        var outputLines: [String] = []
-        for segment in segments {
-            switch segment {
-            case .clean(let lines):
-                outputLines.append(contentsOf: lines)
-            case .conflict(let hunk):
-                outputLines.append("<<<<<<< Local (In Folio)")
-                outputLines.append(contentsOf: hunk.localLines)
-                outputLines.append("=======")
-                outputLines.append(contentsOf: hunk.externalLines)
-                outputLines.append(">>>>>>> External (\(sourceDescription))")
-            }
-        }
-        return outputLines.joined(separator: "\n")
+        let lineBreak = (localText as NSString).contains("\r\n") ? "\r\n" : "\n"
+        return outputLines.joined(separator: lineBreak)
     }
 }
 
@@ -161,6 +147,14 @@ public enum ThreeWayMergeResult: Equatable, Sendable {
 }
 
 public enum ThreeWayDocumentMerger {
+    private static func splitNormalizedLines(_ text: String) -> [String] {
+        guard !text.isEmpty else { return [] }
+        let normalized =
+            text.utf8.contains(UInt8(ascii: "\r"))
+            ? text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+            : text
+        return normalized.components(separatedBy: "\n")
+    }
     /// Performs a line-level 3-way merge between `base` (last synced ancestor), `local` (current editor buffer),
     /// and `external` (newly changed file on disk or remote).
     public static func merge(
@@ -180,9 +174,9 @@ public enum ThreeWayDocumentMerger {
             return .clean(mergedText: local, wasAutoMerged: false)
         }
 
-        let baseLines = DocumentLineDiff.splitLines(base)
-        let localLines = DocumentLineDiff.splitLines(local)
-        let externalLines = DocumentLineDiff.splitLines(external)
+        let baseLines = splitNormalizedLines(base)
+        let localLines = splitNormalizedLines(local)
+        let externalLines = splitNormalizedLines(external)
 
         let localEdits = DocumentLineDiff.extractEdits(from: baseLines, to: localLines)
         let externalEdits = DocumentLineDiff.extractEdits(from: baseLines, to: externalLines)
@@ -324,7 +318,8 @@ public enum ThreeWayDocumentMerger {
                 if case let .clean(lines) = segment { return lines }
                 return []
             }
-            return .clean(mergedText: mergedLines.joined(separator: "\n"), wasAutoMerged: true)
+            let lineBreak = (local as NSString).contains("\r\n") ? "\r\n" : "\n"
+            return .clean(mergedText: mergedLines.joined(separator: lineBreak), wasAutoMerged: true)
         } else {
             return .conflict(
                 DocumentConflict(

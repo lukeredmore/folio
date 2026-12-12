@@ -16,16 +16,16 @@ extension FolioMediaImageCache {
             let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
             let normalized = trimmed.isEmpty ? Self.defaultCurlCommandPrefix : trimmed
             var didChange = false
+            var removedVideos: [URL] = []
             lock.lock()
             if _curlCommandPrefix != normalized {
                 _curlCommandPrefix = normalized
                 failedRemoteURLs.removeAll()
-                imageCache = imageCache.filter { !$0.key.hasPrefix("remote:") }
-                animatedFramesCache = animatedFramesCache.filter { !$0.key.hasPrefix("remote:") }
-                remoteVideoFileURLs.removeAll()
+                removedVideos = removeCachedRemoteEntriesUnlocked()
                 didChange = true
             }
             lock.unlock()
+            removeTemporaryVideos(removedVideos)
             if didChange {
                 postImageDidLoadNotification()
             }
@@ -36,10 +36,11 @@ extension FolioMediaImageCache {
     public func clearRemoteCache() {
         lock.lock()
         failedRemoteURLs.removeAll()
-        imageCache = imageCache.filter { !$0.key.hasPrefix("remote:") }
-        animatedFramesCache = animatedFramesCache.filter { !$0.key.hasPrefix("remote:") }
-        remoteVideoFileURLs.removeAll()
+        let removedVideos = removeCachedRemoteEntriesUnlocked()
         lock.unlock()
+        for videoURL in removedVideos {
+            try? FileManager.default.removeItem(at: videoURL)
+        }
         postImageDidLoadNotification()
     }
 
@@ -189,7 +190,7 @@ extension FolioMediaImageCache {
         lock.unlock()
         let cookieFile = FolioWebSession.shared.activeCookieFilePath
 
-        remoteFetchQueue.async { [weak self] in
+        remoteFetchQueue.addOperation { [weak self] in
             guard let self = self else { return }
             let data = Self.executeCurlFetch(url: url, commandPrefix: prefix, sshAuth: sshAuth, cookieFile: cookieFile)
             let loadedImage = data.flatMap { self.decodeRemoteImageData($0, url: url) }
@@ -199,13 +200,15 @@ extension FolioMediaImageCache {
             let currentConfigMatches =
                 self._curlCommandPrefix == prefix && self._sshAuthConfig == sshAuth
                 && FolioWebSession.shared.activeCookieFilePath == cookieFile
+            var evictedVideos: [URL] = []
             if let img = loadedImage {
                 self.failedRemoteURLs.remove(cacheKey)
-                self.imageCache[cacheKey] = img
+                evictedVideos = self.insertImageUnlocked(img, forKey: cacheKey)
             } else if currentConfigMatches {
                 self.failedRemoteURLs.insert(cacheKey)
             }
             self.lock.unlock()
+            self.removeTemporaryVideos(evictedVideos)
 
             if loadedImage != nil {
                 DispatchQueue.main.async {
@@ -226,7 +229,7 @@ extension FolioMediaImageCache {
             .lowercased() ?? ""
         let looksLikeSVG = isSVGExtension || headString.contains("<svg")
         if looksLikeSVG, let svgStr = String(data: data, encoding: .utf8) {
-            if let img = svgImage(for: svgStr).image {
+            if let img = svgImage(for: svgStr, cacheImage: false).image {
                 return img
             }
         }
@@ -237,7 +240,7 @@ extension FolioMediaImageCache {
         }
         if let animated = Self.decodeAnimatedFrames(from: data), let firstFrame = animated.frames.first {
             lock.lock()
-            animatedFramesCache[cacheKey] = animated
+            insertAnimatedUnlocked(animated, forKey: cacheKey)
             lock.unlock()
             return firstFrame
         }
@@ -306,7 +309,7 @@ extension FolioMediaImageCache {
             return result.stdout
         }
 
-        if isSSHFamilyURL(url) {
+        if sshAuth.isEnabled, isSSHFamilyURL(url) {
             return executeSSHFallbackFetch(url: url, sshAuth: sshAuth)
         }
         return nil

@@ -1,7 +1,11 @@
+use std::cell::Cell;
+
 use super::{
     build_byte_to_utf16_table, read_balanced_braces, read_bracket_group, read_control_word,
     skip_hspace, LatexInlineSpan, LatexInlineSpanKind,
 };
+
+const MAX_LATEX_INLINE_DEPTH: usize = 64;
 
 const SIZE_CMDS: &[&str] = &[
     "Huge",
@@ -44,6 +48,7 @@ struct InlineScanCtx<'a> {
     text: &'a str,
     bytes: &'a [u8],
     u16: &'a [usize],
+    depth: Cell<usize>,
 }
 
 pub fn scan_latex_inlines(text: &str) -> Vec<LatexInlineSpan> {
@@ -53,6 +58,7 @@ pub fn scan_latex_inlines(text: &str) -> Vec<LatexInlineSpan> {
         text,
         bytes,
         u16: &u16,
+        depth: Cell::new(0),
     };
     let mut out = Vec::new();
     scan_range(&ctx, 0, bytes.len(), false, &mut out);
@@ -76,6 +82,11 @@ fn scan_range(
     in_monospace: bool,
     out: &mut Vec<LatexInlineSpan>,
 ) {
+    let cur_depth = ctx.depth.get();
+    if cur_depth >= MAX_LATEX_INLINE_DEPTH {
+        return;
+    }
+    ctx.depth.set(cur_depth + 1);
     let mut i = start;
     while i < end {
         let b = ctx.bytes[i];
@@ -146,6 +157,7 @@ fn scan_range(
         }
         i += 1;
     }
+    ctx.depth.set(cur_depth);
 }
 
 fn try_scan_dollar(
@@ -155,13 +167,14 @@ fn try_scan_dollar(
     out: &mut Vec<LatexInlineSpan>,
 ) -> Option<usize> {
     let bytes = ctx.bytes;
-    if (i > 0 && matches!(bytes[i - 1], b'\\' | b'$')) || bytes.get(i + 1) == Some(&b'$') {
+    if is_escaped(bytes, i) || (i > 0 && bytes[i - 1] == b'$') || bytes.get(i + 1) == Some(&b'$') {
         return None;
     }
     let mut j = i + 1;
     while j < end && !ends_paragraph(bytes, j, end) {
         if bytes[j] == b'$'
-            && !matches!(bytes[j - 1], b'\\' | b'$')
+            && !is_escaped(bytes, j)
+            && bytes[j - 1] != b'$'
             && bytes.get(j + 1) != Some(&b'$')
         {
             return (j > i + 1).then(|| {

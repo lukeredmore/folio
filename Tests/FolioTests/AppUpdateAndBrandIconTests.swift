@@ -479,4 +479,20 @@ final class AppUpdateAndBrandIconTests: XCTestCase {
         proc.waitUntilExit()
         XCTAssertEqual(proc.terminationStatus, 0)
     }
+
+    func testReleaseManifestDecodesEmbeddedJSONEvenWhenCommitNotesContainCommentArrow() throws {
+        let payload = """
+            {
+              "tag_name": "latest",
+              "name": "Folio v1.2.3 (Build #77 — abc1234)",
+              "published_at": "2026-12-11T10:00:00Z",
+              "body": "Notes\\n<!-- folio-release: {\\"version\\":\\"1.2.3\\",\\"build_number\\":77,\\"commit_sha\\":\\"abc1234\\",\\"published_at\\":\\"2026-12-11T10:00:00Z\\",\\"dmg_url\\":\\"https://github.com/lukeredmore/folio/releases/latest/download/Folio.dmg\\",\\"dmg_sha256\\":\\"1111111111111111111111111111111111111111111111111111111111111111\\",\\"notes\\":\\"fix: handle a --> b arrow\\"} -->",
+              "assets": []
+            }
+            """
+        let manifest = try ReleaseManifest.fromGitHubReleaseAPI(data: Data(payload.utf8))
+        XCTAssertEqual(manifest.version, "1.2.3")
+        XCTAssertEqual(manifest.buildNumber, 77)
+        XCTAssertEqual(manifest.notes, "fix: handle a --> b arrow")
+    }
 }

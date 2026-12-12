@@ -239,7 +239,7 @@ final class MarkdownParsedDocument: @unchecked Sendable {
         let span = EditorPerfPhase.parse.begin()
         defer { span.end() }
         let ptr = markdown.withCString { cStr in
-            ot_engine_parse_markdown_syntax(cStr, sourceCodeMode, UInt32(max(0, maxStyledLineLength)))
+            ot_engine_parse_markdown_syntax(cStr, sourceCodeMode, UInt32(clamping: max(0, maxStyledLineLength)))
         }
         return MarkdownParsedDocument(pointer: ptr)
     }

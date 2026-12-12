@@ -51,12 +51,20 @@ enum FolioShellSearchPath {
         } catch {
             return nil
         }
+        final class OutputBox: @unchecked Sendable { var data = Data() }
+        let box = OutputBox()
+        let readGroup = DispatchGroup()
+        readGroup.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            box.data = output.fileHandleForReading.readDataToEndOfFile()
+            readGroup.leave()
+        }
         if finished.wait(timeout: .now() + 3) == .timedOut {
             process.terminate()
             return nil
         }
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        guard process.terminationStatus == 0, let path = String(data: data, encoding: .utf8), !path.isEmpty else { return nil }
+        readGroup.wait()
+        guard process.terminationStatus == 0, let path = String(data: box.data, encoding: .utf8), !path.isEmpty else { return nil }
         return path.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

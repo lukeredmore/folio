@@ -426,4 +426,15 @@ final class LaTeXMasterDetectionTests: XCTestCase {
 
         XCTAssertTrue(renderer.waitUntilIdle(timeout: 5.0))
     }
+
+    func testCRLFMasterDirectivesParseWithoutTrailingCarriageReturn() {
+        XCTAssertEqual(
+            LaTeXMasterDirective.parse(line: "% !TEX root = main.tex\r"),
+            .texRoot("main.tex")
+        )
+        XCTAssertEqual(
+            LaTeXMasterDirective.parse(line: "%%% TeX-master: t\r"),
+            .isMaster
+        )
+    }
 }

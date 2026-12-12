@@ -44,16 +44,18 @@ extension FolioMediaImageCache {
         }
         set {
             var didChange = false
+            var removedVideos: [URL] = []
             lock.lock()
             if _sshAuthConfig != newValue {
                 _sshAuthConfig = newValue
                 failedRemoteURLs.removeAll()
-                imageCache = imageCache.filter { !$0.key.hasPrefix("remote:") }
-                animatedFramesCache = animatedFramesCache.filter { !$0.key.hasPrefix("remote:") }
-                remoteVideoFileURLs.removeAll()
+                removedVideos = removeCachedRemoteEntriesUnlocked()
                 didChange = true
             }
             lock.unlock()
+            for videoURL in removedVideos {
+                try? FileManager.default.removeItem(at: videoURL)
+            }
             if didChange {
                 if Thread.isMainThread {
                     NotificationCenter.default.post(name: Self.imageDidLoadNotification, object: nil)

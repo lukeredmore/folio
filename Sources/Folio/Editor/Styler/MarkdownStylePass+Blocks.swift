@@ -737,6 +737,7 @@ extension MarkdownStylePass {
                 ],
                 range: line.lineRange
             )
+            guard line.contentRange.length <= MarkdownLiveStyler.maxStyledLineLength else { continue }
             Styler.highlightCodeLine(
                 in: storage,
                 string: string,

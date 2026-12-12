@@ -40,22 +40,31 @@ public final class FolioMediaImageCache: @unchecked Sendable {
     public static let imageDidLoadNotification = Notification.Name("FolioMediaImageDidLoadNotification")
     public static let defaultCurlCommandPrefix = "curl"
 
+    static let maxImageCacheEntries = 256
+    static let maxAnimatedCacheEntries = 64
+    static let maxSVGCacheEntries = 256
+
     let lock = NSLock()
     var imageCache: [String: NSImage] = [:]
+    var imageCacheOrder: [String] = []
     var animatedFramesCache: [String: FolioAnimatedMediaFrames] = [:]
+    var animatedCacheOrder: [String] = []
     var remoteVideoFileURLs: [String: URL] = [:]
     var svgStringCache: [String: String] = [:]
+    var svgCacheOrder: [String] = []
     var inFlightRemoteURLs: Set<String> = []
     var failedRemoteURLs: Set<String> = []
     var inFlightLocalVideoKeys: Set<String> = []
     var failedLocalVideoKeys: Set<String> = []
     var _curlCommandPrefix: String = FolioMediaImageCache.defaultCurlCommandPrefix
     var _sshAuthConfig: FolioMediaSSHAuthConfig = .disabled
-    let remoteFetchQueue = DispatchQueue(
-        label: "com.folio.media.remote-fetch",
-        qos: .userInitiated,
-        attributes: .concurrent
-    )
+    let remoteFetchQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "com.folio.media.remote-fetch"
+        queue.qualityOfService = .userInitiated
+        queue.maxConcurrentOperationCount = 6
+        return queue
+    }()
 
     public init() {}
 
@@ -64,6 +73,8 @@ public final class FolioMediaImageCache: @unchecked Sendable {
         lock.lock()
         let cachedImg = imageCache[key]
         let cachedSVG = svgStringCache[key]
+        if cachedImg != nil { touchOrder(key, in: &imageCacheOrder) }
+        if cachedSVG != nil { touchOrder(key, in: &svgCacheOrder) }
         lock.unlock()
 
         if let svg = cachedSVG, let img = cachedImg {
@@ -76,20 +87,24 @@ public final class FolioMediaImageCache: @unchecked Sendable {
         let img = svg.data(using: .utf8)
             .flatMap { NSImage(data: $0) }
             .map { DiagramImageRenderer.rasterizeVectorImage($0) }
+        var evictedVideos: [URL] = []
         lock.lock()
-        svgStringCache[key] = svg
+        insertSVGUnlocked(svg, forKey: key)
         if let img = img {
-            imageCache[key] = img
+            evictedVideos = insertImageUnlocked(img, forKey: key)
         }
         lock.unlock()
+        removeTemporaryVideos(evictedVideos)
         return (img, svg)
     }
 
-    public func svgImage(for rawSVG: String) -> (image: NSImage?, svg: String) {
+    public func svgImage(for rawSVG: String, cacheImage: Bool = true) -> (image: NSImage?, svg: String) {
         let key = "svg:\(rawSVG)"
         lock.lock()
         let cachedImg = imageCache[key]
         let cachedSVG = svgStringCache[key]
+        if cachedImg != nil { touchOrder(key, in: &imageCacheOrder) }
+        if cachedSVG != nil { touchOrder(key, in: &svgCacheOrder) }
         lock.unlock()
 
         if let svg = cachedSVG, let img = cachedImg {
@@ -102,12 +117,14 @@ public final class FolioMediaImageCache: @unchecked Sendable {
         let img = normalized.data(using: .utf8)
             .flatMap { NSImage(data: $0) }
             .map { DiagramImageRenderer.rasterizeVectorImage($0) }
+        var evictedVideos: [URL] = []
         lock.lock()
-        svgStringCache[key] = normalized
-        if let img = img {
-            imageCache[key] = img
+        insertSVGUnlocked(normalized, forKey: key)
+        if cacheImage, let img = img {
+            evictedVideos = insertImageUnlocked(img, forKey: key)
         }
         lock.unlock()
+        removeTemporaryVideos(evictedVideos)
         return (img, normalized)
     }
 
@@ -159,6 +176,7 @@ public final class FolioMediaImageCache: @unchecked Sendable {
             let remoteKey = Self.remoteCacheKey(for: remoteURL)
             lock.lock()
             if let cached = imageCache[remoteKey] {
+                touchOrder(remoteKey, in: &imageCacheOrder)
                 lock.unlock()
                 return cached
             }
@@ -170,6 +188,7 @@ public final class FolioMediaImageCache: @unchecked Sendable {
         let cacheKey = canonicalCacheKey(for: trimmed, baseDirectoryURL: baseDirectoryURL)
         lock.lock()
         if let cached = imageCache[cacheKey] {
+            touchOrder(cacheKey, in: &imageCacheOrder)
             lock.unlock()
             return cached
         }
@@ -177,7 +196,7 @@ public final class FolioMediaImageCache: @unchecked Sendable {
 
         // 2. Inline <svg ...> string
         if trimmed.lowercased().hasPrefix("<svg") {
-            let (img, _) = svgImage(for: trimmed)
+            let (img, _) = svgImage(for: trimmed, cacheImage: false)
             if let img = img {
                 storeImage(img, forKey: cacheKey)
             }
@@ -192,7 +211,7 @@ public final class FolioMediaImageCache: @unchecked Sendable {
                 if header.contains(";base64") {
                     if let data = Data(base64Encoded: payload, options: .ignoreUnknownCharacters) {
                         if header.contains("image/svg"), let svgStr = String(data: data, encoding: .utf8) {
-                            let (img, _) = svgImage(for: svgStr)
+                            let (img, _) = svgImage(for: svgStr, cacheImage: false)
                             if let img = img { storeImage(img, forKey: cacheKey) }
                             return img
                         } else if let img = storeAndDecodeImageData(data, forKey: cacheKey) {
@@ -202,7 +221,7 @@ public final class FolioMediaImageCache: @unchecked Sendable {
                 } else {
                     let decoded = payload.removingPercentEncoding ?? payload
                     if header.contains("image/svg") || decoded.lowercased().contains("<svg") {
-                        let (img, _) = svgImage(for: decoded)
+                        let (img, _) = svgImage(for: decoded, cacheImage: false)
                         if let img = img { storeImage(img, forKey: cacheKey) }
                         return img
                     } else if let data = decoded.data(using: .utf8),
@@ -223,7 +242,7 @@ public final class FolioMediaImageCache: @unchecked Sendable {
             if ext == "svg",
                 let rawSVG = try? String(contentsOf: fileURL, encoding: .utf8)
             {
-                let (img, _) = svgImage(for: rawSVG)
+                let (img, _) = svgImage(for: rawSVG, cacheImage: false)
                 if let img = img {
                     storeImage(img, forKey: cacheKey)
                     return img
@@ -364,8 +383,17 @@ public final class FolioMediaImageCache: @unchecked Sendable {
     }
 
     func resolveLocalFileURL(from trimmed: String, baseDirectoryURL: URL?) -> URL? {
-        if trimmed.lowercased().hasPrefix("file://"), let url = URL(string: trimmed) {
-            return url
+        if trimmed.lowercased().hasPrefix("file://") {
+            if let url = URL(string: trimmed), url.isFileURL {
+                return url
+            }
+            let stripped = String(trimmed.dropFirst("file://".count))
+            let hostless =
+                stripped.lowercased().hasPrefix("localhost/")
+                ? "/" + String(stripped.dropFirst("localhost/".count))
+                : stripped
+            let path = hostless.removingPercentEncoding ?? hostless
+            return URL(fileURLWithPath: path)
         }
         let unescaped = trimmed.removingPercentEncoding ?? trimmed
         let resolved: URL
@@ -394,9 +422,10 @@ public final class FolioMediaImageCache: @unchecked Sendable {
         defer { span.end() }
         if let animated = Self.decodeAnimatedFrames(from: data), let first = animated.frames.first {
             lock.lock()
-            animatedFramesCache[key] = animated
-            imageCache[key] = first
+            insertAnimatedUnlocked(animated, forKey: key)
+            let evictedVideos = insertImageUnlocked(first, forKey: key)
             lock.unlock()
+            removeTemporaryVideos(evictedVideos)
             return first
         }
         guard let img = NSImage(data: data) else { return nil }
@@ -416,7 +445,73 @@ public final class FolioMediaImageCache: @unchecked Sendable {
 
     func storeImage(_ image: NSImage, forKey key: String) {
         lock.lock()
-        imageCache[key] = image
+        let evictedVideos = insertImageUnlocked(image, forKey: key)
         lock.unlock()
+        removeTemporaryVideos(evictedVideos)
+    }
+
+    func touchOrder(_ key: String, in order: inout [String]) {
+        if let idx = order.firstIndex(of: key) {
+            order.remove(at: idx)
+        }
+        order.append(key)
+    }
+
+    private func insertBounded<V>(
+        _ value: V,
+        forKey key: String,
+        into dict: inout [String: V],
+        order: inout [String],
+        limit: Int
+    ) -> [String] {
+        if dict[key] != nil {
+            touchOrder(key, in: &order)
+        } else {
+            order.append(key)
+        }
+        dict[key] = value
+        var evicted: [String] = []
+        while order.count > limit {
+            let oldKey = order.removeFirst()
+            dict.removeValue(forKey: oldKey)
+            evicted.append(oldKey)
+        }
+        return evicted
+    }
+
+    @discardableResult
+    func insertImageUnlocked(_ image: NSImage, forKey key: String) -> [URL] {
+        insertBounded(image, forKey: key, into: &imageCache, order: &imageCacheOrder, limit: Self.maxImageCacheEntries)
+            .compactMap { remoteVideoFileURLs.removeValue(forKey: $0) }
+    }
+
+    func insertAnimatedUnlocked(_ animated: FolioAnimatedMediaFrames, forKey key: String) {
+        _ = insertBounded(
+            animated,
+            forKey: key,
+            into: &animatedFramesCache,
+            order: &animatedCacheOrder,
+            limit: Self.maxAnimatedCacheEntries
+        )
+    }
+
+    func insertSVGUnlocked(_ svg: String, forKey key: String) {
+        _ = insertBounded(svg, forKey: key, into: &svgStringCache, order: &svgCacheOrder, limit: Self.maxSVGCacheEntries)
+    }
+
+    func removeTemporaryVideos(_ urls: [URL]) {
+        for videoURL in urls {
+            try? FileManager.default.removeItem(at: videoURL)
+        }
+    }
+
+    func removeCachedRemoteEntriesUnlocked() -> [URL] {
+        let removedVideos = Array(remoteVideoFileURLs.values)
+        remoteVideoFileURLs.removeAll()
+        imageCache = imageCache.filter { !$0.key.hasPrefix("remote:") }
+        imageCacheOrder.removeAll { $0.hasPrefix("remote:") }
+        animatedFramesCache = animatedFramesCache.filter { !$0.key.hasPrefix("remote:") }
+        animatedCacheOrder.removeAll { $0.hasPrefix("remote:") }
+        return removedVideos
     }
 }

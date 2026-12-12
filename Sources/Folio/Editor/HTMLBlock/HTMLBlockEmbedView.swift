@@ -97,8 +97,35 @@ final class HTMLBlockEmbedView: WKWebView, WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
-        let scheme = navigationAction.request.url?.scheme?.lowercased() ?? ""
-        return ["https", "http", "about", "blob", "data"].contains(scheme) ? .allow : .cancel
+        return Self.navigationPolicy(
+            for: navigationAction.request.url,
+            navigationType: navigationAction.navigationType,
+            session: FolioWebSession.shared.settings,
+            openExternally: { NSWorkspace.shared.open($0) }
+        )
+    }
+
+    static func navigationPolicy(
+        for url: URL?,
+        navigationType: WKNavigationType,
+        session: FolioWebSessionSettings,
+        openExternally: (URL) -> Void = { _ in }
+    ) -> WKNavigationActionPolicy {
+        guard let url else { return .cancel }
+        let scheme = url.scheme?.lowercased() ?? ""
+        if ["about", "blob", "data"].contains(scheme) {
+            return .allow
+        }
+        if scheme == "https" || scheme == "http" {
+            if session.isTrusted(url) {
+                return .allow
+            }
+            if navigationType == .linkActivated {
+                openExternally(url)
+            }
+            return .cancel
+        }
+        return .cancel
     }
 
     func webView(

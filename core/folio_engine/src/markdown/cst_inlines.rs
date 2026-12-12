@@ -23,6 +23,8 @@ pub(crate) struct BlockLineMapEntry {
     pub over_max_len: bool,
 }
 
+const MAX_HTML_INLINE_DEPTH: usize = 64;
+
 #[derive(Debug, Clone)]
 pub(crate) struct BlockTextMapper<'a> {
     pub markdown: &'a str,
@@ -32,6 +34,7 @@ pub(crate) struct BlockTextMapper<'a> {
     pub cell_escaped_pipes: Vec<usize>,
     pub search_cursor_byte: usize,
     pub block_end_byte: usize,
+    pub html_inline_depth: usize,
 }
 
 impl<'a> BlockTextMapper<'a> {
@@ -91,6 +94,7 @@ impl<'a> BlockTextMapper<'a> {
             cell_escaped_pipes: Vec::new(),
             search_cursor_byte,
             block_end_byte,
+            html_inline_depth: 0,
         }
     }
 
@@ -132,6 +136,7 @@ impl<'a> BlockTextMapper<'a> {
             cell_escaped_pipes,
             search_cursor_byte: cell_content_bytes.start,
             block_end_byte: cell_content_bytes.end,
+            html_inline_depth: 0,
         }
     }
 
@@ -1046,6 +1051,9 @@ unsafe fn consume_paired_html_inline(
     line_index: &LineIndex,
     out: &mut Vec<SyntaxInline>,
 ) -> Option<*mut CmarkNode> {
+    if mapper.html_inline_depth >= MAX_HTML_INLINE_DEPTH {
+        return None;
+    }
     if let Some((close_node, close_range)) =
         find_matching_close_html_sibling(cmark_node_next(node), tag_name, mapper)
     {
@@ -1060,6 +1068,7 @@ unsafe fn consume_paired_html_inline(
             SyntaxInlineKind::HtmlPaired { tag: inline_kind },
         ));
         if inline_kind != HtmlInlineTagKind::Code {
+            mapper.html_inline_depth += 1;
             let mut sub = cmark_node_next(node);
             while !sub.is_null() && sub != close_node {
                 if cmark_node_get_type(sub) == CMARK_NODE_HTML_INLINE {
@@ -1071,6 +1080,7 @@ unsafe fn consume_paired_html_inline(
                 visit_single_inline(sub, mapper, line_index, None, out);
                 sub = cmark_node_next(sub);
             }
+            mapper.html_inline_depth -= 1;
         }
         mapper.search_cursor_byte = mapper.search_cursor_byte.max(close_range.end);
         return Some(cmark_node_next(close_node));

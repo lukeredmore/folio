@@ -348,4 +348,36 @@ final class SelectionCommentAndCopyTests: XCTestCase {
         XCTAssertEqual(vm.activeCommentID, c1.id, "Clicking highlighted comment should link to that comment")
         XCTAssertTrue(vm.isCommentsSidebarVisible, "Clicking highlighted comment should reveal the right sidebar")
     }
+
+    func testCompanionCommentsSeparateExtensionsAndPreserveHorizontalRulesInCommentBody() throws {
+        let dir = try makeTemporaryDirectory("folio-comment-ext")
+        let mdURL = dir.appendingPathComponent("paper.md")
+        let texURL = dir.appendingPathComponent("paper.tex")
+        try "# Paper\nIntro line.\n".write(to: mdURL, atomically: true, encoding: .utf8)
+        try "\\section{Paper}\nIntro line.\n".write(to: texURL, atomically: true, encoding: .utf8)
+
+        XCTAssertEqual(SelectionComment.companionCommentsURL(for: mdURL).lastPathComponent, "paper.comments.folio.md")
+        XCTAssertEqual(SelectionComment.companionCommentsURL(for: texURL).lastPathComponent, "paper.tex.comments.folio.md")
+        XCTAssertFalse(
+            SelectionComment.candidateCompanionURLs(for: texURL).contains(SelectionComment.companionCommentsURL(for: mdURL)),
+            "paper.tex must not read or delete paper.md's sidecar when paper.md exists alongside it"
+        )
+
+        let docText = "Target sentence in document.\n"
+        let comment = SelectionComment(
+            range: NSRange(location: 0, length: 15),
+            selectedRawText: "Target sentence",
+            selectedFormattedText: "Target sentence",
+            commentText: "First paragraph\n\n---\n\n> Quoted suggestion after rule"
+        )
+        let serialized = SelectionComment.serializeCompanionMarkdown(
+            [comment],
+            documentTitle: "paper.md",
+            fileURL: mdURL,
+            documentText: docText
+        )
+        let parsed = SelectionComment.parseCompanionMarkdown(serialized, inDocumentText: docText)
+        XCTAssertEqual(parsed.count, 1)
+        XCTAssertEqual(parsed.first?.commentText, "First paragraph\n\n---\n\n> Quoted suggestion after rule")
+    }
 }

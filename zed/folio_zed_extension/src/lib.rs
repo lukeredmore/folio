@@ -13,9 +13,7 @@ pub mod preview_bridge;
 pub mod text_navigation;
 pub mod theme_sync;
 
-pub use canvas_builder::{
-    append_task_checkbox_folds, block_decoration_to_canvas, math_descriptor_to_canvas,
-};
+pub use canvas_builder::{block_decoration_to_canvas, math_descriptor_to_canvas};
 pub use editor_session::{FolioZedModSession, FolioZedRenderFrame};
 pub use extension_bridge::FolioZedExtension;
 pub use extension_types::{
@@ -27,8 +25,7 @@ pub use folio_engine;
 pub use folio_engine::markdown::{HtmlInlineTagKind, NewlineAction, OutlineHeadingItem};
 pub use folio_engine::stats::DocumentStats;
 pub use inlay_folding::{
-    analyze_buffer_for_zed, analyze_buffer_for_zed_with_options, compute_zed_folds,
-    translate_block_decorations, ZedBlockDecoration, ZedFoldRange,
+    compute_zed_folds, translate_block_decorations, ZedBlockDecoration, ZedFoldRange,
 };
 pub use keystroke_controller::{evaluate_markdown_keystroke, KeystrokeDecision, KeystrokeInput};
 pub use markdown_formatting::{

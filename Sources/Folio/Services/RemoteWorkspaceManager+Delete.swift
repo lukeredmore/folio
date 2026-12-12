@@ -18,5 +18,12 @@ extension RemoteWorkspaceManager {
         try? FileManager.default.removeItem(at: stdURL)
         fileSyncStatuses.removeValue(forKey: stdURL)
         lastSyncedContentHashes.removeValue(forKey: stdURL)
+
+        if !stdURL.lastPathComponent.lowercased().hasSuffix(SelectionComment.companionFileSuffix) {
+            for companionURL in SelectionComment.candidateCompanionURLs(for: stdURL)
+            where FileManager.default.fileExists(atPath: companionURL.path) {
+                try? await deleteRemoteFile(at: companionURL)
+            }
+        }
     }
 }

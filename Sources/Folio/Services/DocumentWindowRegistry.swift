@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import SwiftUI
 
 /// Tracks every open document window and the state that all of them share.
@@ -20,11 +21,46 @@ public final class DocumentWindowRegistry: ObservableObject {
     /// True after the user quits, so closing windows keeps their sessions for the next launch.
     public var isTerminating = false
 
+    private final class WindowCloseDelegateProxy: NSObject, NSWindowDelegate {
+        weak var originalDelegate: (any NSWindowDelegate)?
+        weak var registry: DocumentWindowRegistry?
+        weak var viewModel: EditorWorkspaceViewModel?
+
+        init(
+            originalDelegate: (any NSWindowDelegate)?,
+            registry: DocumentWindowRegistry,
+            viewModel: EditorWorkspaceViewModel
+        ) {
+            self.originalDelegate = originalDelegate
+            self.registry = registry
+            self.viewModel = viewModel
+        }
+
+        override func responds(to aSelector: Selector!) -> Bool {
+            super.responds(to: aSelector) || (originalDelegate?.responds(to: aSelector) ?? false)
+        }
+
+        override func forwardingTarget(for aSelector: Selector!) -> Any? {
+            originalDelegate
+        }
+
+        @MainActor
+        func windowShouldClose(_ sender: NSWindow) -> Bool {
+            if let registry, !registry.isTerminating, let viewModel {
+                guard viewModel.flushPendingAutoSaveBeforeSwitchingFile(allowInteractivePrompt: true) else {
+                    return false
+                }
+            }
+            return originalDelegate?.windowShouldClose?(sender) ?? true
+        }
+    }
+
     private struct Entry {
         weak var viewModel: EditorWorkspaceViewModel?
         /// Retains programmatically opened tab view models until SwiftUI mounts their window and attaches `NSWindow`.
         var pendingRetainedViewModel: EditorWorkspaceViewModel?
         weak var window: NSWindow?
+        var closeDelegateProxy: WindowCloseDelegateProxy?
         var observers: [NSObjectProtocol] = []
     }
 
@@ -113,6 +149,15 @@ public final class DocumentWindowRegistry: ObservableObject {
         entries[id]?.pendingRetainedViewModel = nil
         entries[id]?.window = window
         entries[id]?.observers = [becameKey, willClose]
+        if !(window.delegate is WindowCloseDelegateProxy) {
+            let proxy = WindowCloseDelegateProxy(
+                originalDelegate: window.delegate,
+                registry: self,
+                viewModel: viewModel
+            )
+            entries[id]?.closeDelegateProxy = proxy
+            window.delegate = proxy
+        }
 
         if let parent = pendingTabParents.removeValue(forKey: id)?.window, parent !== window,
             parent.tabGroup?.windows.contains(window) != true
@@ -159,6 +204,9 @@ public final class DocumentWindowRegistry: ObservableObject {
 
     private func windowWillClose(_ id: UUID) {
         guard let entry = entries.removeValue(forKey: id) else { return }
+        if let window = entry.window, let proxy = entry.closeDelegateProxy, window.delegate === proxy {
+            window.delegate = proxy.originalDelegate
+        }
         for observer in entry.observers {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -341,7 +389,7 @@ public final class DocumentWindowRegistry: ObservableObject {
 
     private static func unlinkWaitTokenFile(atPath path: String) {
         guard !path.isEmpty else { return }
-        try? FileManager.default.removeItem(atPath: path)
+        _ = Darwin.unlink(path)
     }
 
     private static func canonicalFileURL(_ url: URL) -> URL {

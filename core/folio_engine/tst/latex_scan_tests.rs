@@ -339,3 +339,15 @@ fn test_class_package_colorlet_and_cv_heading_template() {
     assert_eq!(cvsub.color_name, "emphasis");
     assert!(cvsub.prefix_label.is_empty());
 }
+
+#[test]
+fn test_dollar_after_double_backslash_and_deep_nested_commands() {
+    let spans = scan_latex_inlines(r"a \\$x + 1$");
+    assert!(spans
+        .iter()
+        .any(|s| s.kind == LatexInlineSpanKind::InlineMath && s.arg == "x + 1"));
+
+    let deep = format!("{}leaf{}", r"\textbf{".repeat(500), "}".repeat(500));
+    let deep_spans = scan_latex_inlines(&deep);
+    assert!(!deep_spans.is_empty());
+}

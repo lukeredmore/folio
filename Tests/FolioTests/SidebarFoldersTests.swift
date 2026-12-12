@@ -241,6 +241,21 @@ final class SidebarFoldersTests: XCTestCase {
         XCTAssertEqual(copiedCurrentPath, fileURL.path)
         XCTAssertEqual(pasteboard.string(forType: .string), fileURL.path)
     }
+
+    @MainActor
+    func testSymlinkCycleInWorkspaceFolderDoesNotLoopForever() throws {
+        let root = try makeTemporaryDirectory("folio-symlink-cycle")
+        let sub = root.appendingPathComponent("sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        let doc = sub.appendingPathComponent("note.md")
+        try "# Note\n".write(to: doc, atomically: true, encoding: .utf8)
+        let loop = sub.appendingPathComponent("loop")
+        try FileManager.default.createSymbolicLink(at: loop, withDestinationURL: root)
+
+        let vm = makeIsolatedViewModel()
+        vm.loadWorkspaceFolder(root)
+        XCTAssertEqual(vm.flatMarkdownFiles.map(\.name), ["note.md"])
+    }
 }
 
 final class RemoteHostEntryTests: XCTestCase {

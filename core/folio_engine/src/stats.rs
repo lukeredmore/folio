@@ -1,5 +1,7 @@
 use std::ops::Range;
 
+use crate::markdown::snap_boundary_left;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DocumentStats {
     pub words: usize,
@@ -12,17 +14,6 @@ pub struct DocumentStats {
 }
 
 impl DocumentStats {
-    pub fn reading_time_string(&self) -> String {
-        if self.reading_time_seconds == 0 {
-            "0 sec".to_string()
-        } else if self.reading_time_seconds < 60 {
-            "< 1 min".to_string()
-        } else {
-            let minutes = ((self.words as f64) / 225.0).ceil() as usize;
-            format!("{} min", minutes)
-        }
-    }
-
     pub fn compute(text: &str, selected_utf16_range: Option<(usize, usize)>) -> Self {
         if text.is_empty() {
             return Self {
@@ -40,21 +31,22 @@ impl DocumentStats {
         let mut sel_byte_end = None;
 
         for (byte_idx, ch) in text.char_indices() {
+            let next_chars = characters + ch.len_utf16();
             if let Some((sel_loc, sel_end)) = sel_bounds {
-                if characters == sel_loc {
+                if sel_byte_start.is_none() && next_chars > sel_loc {
                     sel_byte_start = Some(byte_idx);
                 }
-                if characters == sel_end {
+                if sel_byte_end.is_none() && characters >= sel_end {
                     sel_byte_end = Some(byte_idx);
                 }
             }
-            characters += ch.len_utf16();
+            characters = next_chars;
             if !ch.is_whitespace() {
                 characters_without_spaces += 1;
             }
         }
         if let Some((_, sel_end)) = sel_bounds {
-            if characters == sel_end {
+            if sel_byte_end.is_none() && characters >= sel_end {
                 sel_byte_end = Some(text.len());
             }
         }
@@ -104,8 +96,8 @@ impl DocumentStats {
         let mut selected_characters = 0usize;
 
         if let Some(range) = selected_byte_range {
-            let start = snap_left(text, range.start);
-            let end = snap_left(text, range.end).max(start);
+            let start = snap_boundary_left(text, range.start);
+            let end = snap_boundary_left(text, range.end).max(start);
             if start < end {
                 let sel_slice = &text[start..end];
                 selected_characters = sel_slice.chars().map(char::len_utf16).sum();
@@ -123,14 +115,6 @@ impl DocumentStats {
             reading_time_seconds,
         }
     }
-}
-
-fn snap_left(text: &str, offset: usize) -> usize {
-    let mut idx = offset.min(text.len());
-    while idx > 0 && !text.is_char_boundary(idx) {
-        idx -= 1;
-    }
-    idx
 }
 
 fn compute_line_and_word_totals(text: &str) -> (usize, usize, usize) {

@@ -248,6 +248,20 @@ extension MarkdownStylePass {
 
             var currentCursorX: CGFloat = 0.0
             let cells = syntax.tableCellsSlice(first: row.cell_first, count: row.cell_count)
+            if let firstCell = cells.first {
+                let firstAnchor =
+                    MarkdownParsedDocument.nsRange(firstCell.leading_delimiter_range)
+                    .flatMap { $0.length > 0 ? $0.location : nil }
+                    ?? MarkdownParsedDocument.nsRange(firstCell.content_range)?.location
+                if let firstAnchor, firstAnchor > rowLineRange.location {
+                    let prefixRange = NSRange(location: rowLineRange.location, length: firstAnchor - rowLineRange.location)
+                    if (block.flags & FFI.blockFlagInBlockquote) != 0 {
+                        Styler.collapseWhitespaceRange(in: storage, range: prefixRange)
+                    } else {
+                        currentCursorX = ceil(storage.attributedSubstring(from: prefixRange).size().width)
+                    }
+                }
+            }
 
             for (cIdx, cell) in cells.enumerated() where cIdx < numCols {
                 let leadDelim = MarkdownParsedDocument.nsRange(cell.leading_delimiter_range) ?? NSRange(location: 0, length: 0)
