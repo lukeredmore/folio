@@ -112,6 +112,10 @@ pub enum MarkdownBlockDecorationKind {
         height: f32,
         is_active: bool,
     },
+    CarouselBlock {
+        slides: Vec<String>,
+        is_active: bool,
+    },
     HtmlInline {
         tag: HtmlInlineTagKind,
         content_range: Range<usize>,

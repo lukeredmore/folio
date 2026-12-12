@@ -116,7 +116,7 @@ public final class MarkdownEditorCoordinator: NSObject, NSTextViewDelegate, Hybr
         }
         let hasRenderedMedia = tv.lineDecorations.contains { decoration in
             switch decoration.kind {
-            case .imageRendered, .mermaidBlockRendered, .svgBlockRendered:
+            case .imageRendered, .mermaidBlockRendered, .svgBlockRendered, .carouselBlockRendered:
                 return true
             default:
                 return false

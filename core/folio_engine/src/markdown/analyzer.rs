@@ -397,36 +397,56 @@ fn project_fenced_code_block(
             });
         }
 
-        let lower = language.to_ascii_lowercase();
-        if lower == "mermaid" {
-            let rendered = crate::mermaid::render_mermaid_to_svg(body_source, ctx.is_dark);
+        emit_rich_fenced_code_block(block, language, body_source, fence_active, ctx.is_dark, out);
+    }
+}
+
+fn emit_rich_fenced_code_block(
+    block: &SyntaxBlock,
+    language: &str,
+    body_source: &str,
+    fence_active: bool,
+    is_dark: bool,
+    out: &mut MarkdownAnalysis,
+) {
+    let lower = language.to_ascii_lowercase();
+    if lower == "mermaid" {
+        let rendered = crate::mermaid::render_mermaid_to_svg(body_source, is_dark);
+        out.block_decorations.push(MarkdownBlockDecoration {
+            byte_range: block.byte_range.clone(),
+            line_number: block.start_line as usize,
+            kind: MarkdownBlockDecorationKind::MermaidBlock {
+                source: body_source.to_string(),
+                svg: rendered.svg,
+                width: rendered.width,
+                height: rendered.height,
+                is_active: fence_active,
+            },
+        });
+    } else if lower == "svg" || (lower == "xml" && body_source.trim_start().starts_with("<svg")) {
+        if let Some((norm_svg, width, height)) = crate::mermaid::normalize_svg_markup(body_source) {
             out.block_decorations.push(MarkdownBlockDecoration {
                 byte_range: block.byte_range.clone(),
                 line_number: block.start_line as usize,
-                kind: MarkdownBlockDecorationKind::MermaidBlock {
-                    source: body_source.clone(),
-                    svg: rendered.svg,
-                    width: rendered.width,
-                    height: rendered.height,
+                kind: MarkdownBlockDecorationKind::SvgBlock {
+                    svg: norm_svg,
+                    width,
+                    height,
                     is_active: fence_active,
                 },
             });
-        } else if lower == "svg" || (lower == "xml" && body_source.trim_start().starts_with("<svg"))
-        {
-            if let Some((norm_svg, width, height)) =
-                crate::mermaid::normalize_svg_markup(body_source)
-            {
-                out.block_decorations.push(MarkdownBlockDecoration {
-                    byte_range: block.byte_range.clone(),
-                    line_number: block.start_line as usize,
-                    kind: MarkdownBlockDecorationKind::SvgBlock {
-                        svg: norm_svg,
-                        width,
-                        height,
-                        is_active: fence_active,
-                    },
-                });
-            }
+        }
+    } else if lower == "carousel" {
+        let slides = crate::markdown::carousel::split_carousel_slides(body_source);
+        if !slides.is_empty() {
+            out.block_decorations.push(MarkdownBlockDecoration {
+                byte_range: block.byte_range.clone(),
+                line_number: block.start_line as usize,
+                kind: MarkdownBlockDecorationKind::CarouselBlock {
+                    slides,
+                    is_active: fence_active,
+                },
+            });
         }
     }
 }

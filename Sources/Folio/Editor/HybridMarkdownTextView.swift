@@ -73,6 +73,7 @@ public final class HybridMarkdownTextView: NSTextView {
     public weak var workspaceViewModel: (any HybridMarkdownWorkspaceDelegate)?
     package weak var editorCoordinator: (any HybridMarkdownCoordinatorDelegate)?
     package let softLineBreakLayoutDelegate = SoftLineBreakLayoutDelegate()
+    package var carouselActiveSlideIndices: [Int: Int] = [:]
 
     public var currentTheme: EditorTheme = .daylight {
         didSet {

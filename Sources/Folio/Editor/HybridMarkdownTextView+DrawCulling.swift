@@ -28,6 +28,7 @@ extension HybridMarkdownTextView {
             .mathBlockRendered(_, let fullBlockRange, _),
             .mermaidBlockRendered(_, let fullBlockRange, _),
             .svgBlockRendered(_, let fullBlockRange, _),
+            .carouselBlockRendered(_, let fullBlockRange, _, _),
             .htmlBlockRendered(_, let fullBlockRange, _, _):
             return fullBlockRange
         case .codeFenceStart:

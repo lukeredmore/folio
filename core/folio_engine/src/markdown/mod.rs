@@ -1,4 +1,5 @@
 pub mod analyzer;
+pub mod carousel;
 pub mod cmark_sys;
 pub(crate) mod cst_blocks;
 pub(crate) mod cst_inlines;
@@ -15,6 +16,7 @@ pub mod wiki_blocks;
 pub mod xml_attr;
 
 pub use analyzer::{analyze_markdown_document, analyze_markdown_document_with_options};
+pub use carousel::{is_carousel_slide_separator, split_carousel_slides};
 pub use cmark_sys::{render_gfm_to_html, render_markdown_to_html, DEFAULT_GFM_EXTENSIONS};
 pub use cst_parser::{parse_markdown_syntax, parse_markdown_syntax_default};
 pub use editing::{

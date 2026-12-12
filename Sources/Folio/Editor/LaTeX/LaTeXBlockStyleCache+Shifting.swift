@@ -32,6 +32,9 @@ extension LaTeXBlockStyleCache {
             newKind = .mermaidBlockRendered(mermaidSource: source, fullBlockRange: shiftRange(fullBlockRange, by: delta), dimFactor: dimFactor)
         case let .svgBlockRendered(source, fullBlockRange, dimFactor):
             newKind = .svgBlockRendered(svgSource: source, fullBlockRange: shiftRange(fullBlockRange, by: delta), dimFactor: dimFactor)
+        case let .carouselBlockRendered(slides, fullBlockRange, baseDir, dimFactor):
+            newKind = .carouselBlockRendered(
+                slides: slides, fullBlockRange: shiftRange(fullBlockRange, by: delta), baseDirectoryURL: baseDir, dimFactor: dimFactor)
         case let .htmlBlockRendered(source, fullBlockRange, width, dimFactor):
             newKind = .htmlBlockRendered(
                 htmlSource: source, fullBlockRange: shiftRange(fullBlockRange, by: delta), layoutWidth: width, dimFactor: dimFactor)

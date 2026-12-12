@@ -86,6 +86,14 @@ extension HybridMarkdownTextView {
                 dimFactor: dimFactor
             )
 
+        case let .carouselBlockRendered(slides, fullBlockRange, baseDirectoryURL, dimFactor):
+            drawCarouselBlockCard(
+                slides: slides,
+                fullBlockRange: fullBlockRange,
+                baseDirectoryURL: baseDirectoryURL,
+                dimFactor: dimFactor
+            )
+
         case let .htmlBlockRendered(htmlSource, fullBlockRange, layoutWidth, dimFactor):
             drawHTMLBlockFallback(
                 source: htmlSource,

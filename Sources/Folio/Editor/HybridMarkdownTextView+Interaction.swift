@@ -69,6 +69,17 @@ extension HybridMarkdownTextView {
             NSCursor.pointingHand.set()
             return
         }
+        if let hover = carouselHoverInfo(at: point) {
+            if self.toolTip != hover.tooltip {
+                self.toolTip = hover.tooltip
+            }
+            if hover.isInteractive {
+                NSCursor.pointingHand.set()
+            } else {
+                super.mouseMoved(with: event)
+            }
+            return
+        }
         let tip = imageAltTooltip(at: point) ?? latexDecorationTooltip(at: point)
         if self.toolTip != tip {
             self.toolTip = tip
@@ -142,7 +153,7 @@ extension HybridMarkdownTextView {
             switch dec.kind {
             case .codeFenceStart, .codeFenceBody, .codeFenceEnd,
                 .mathBlockStart, .mathBlockBody, .mathBlockEnd, .mathBlockRendered,
-                .mermaidBlockRendered, .svgBlockRendered, .htmlBlockRendered:
+                .mermaidBlockRendered, .svgBlockRendered, .carouselBlockRendered, .htmlBlockRendered:
                 return true
             case let .inlineCode(codeRange, _, _):
                 if NSLocationInRange(charIndex, codeRange) { return true }
@@ -160,6 +171,10 @@ extension HybridMarkdownTextView {
 
         if let diagram = expandableDiagram(at: point) {
             workspaceViewModel?.expandedDiagram = diagram
+            return
+        }
+
+        if handleCarouselClickIfNeeded(at: point) {
             return
         }
 
