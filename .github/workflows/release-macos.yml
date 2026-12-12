@@ -4,9 +4,7 @@ on:
   push:
     branches:
       - main
-  pull_request:
-    branches:
-      - main
+  pull_request_target:
   workflow_dispatch:
 
 permissions:
@@ -17,15 +15,18 @@ cache-mode: write
 
 concurrency:
   group: release-macos-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' }}
 
 jobs:
   test:
     name: Run Workspace Tests & Hygiene Checks
+    if: github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: macos-26
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
 
       - name: Select Xcode 26+ & configure Bazel CI profile
         run: |
@@ -93,6 +94,7 @@ jobs:
 
   build-folio-dmg:
     name: Build & Package Folio.dmg
+    if: github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: macos-26
     outputs:
       version: ${{ steps.meta.outputs.version }}
@@ -106,6 +108,7 @@ jobs:
       - name: Checkout repository (full history for commit count build number)
         uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
 
       - name: Restore Bazel repository cache
@@ -176,7 +179,7 @@ jobs:
 
       - name: Import Apple signing certificate (if configured in Secrets)
         id: codesign
-        if: github.event_name != 'pull_request' && steps.dmg_cache.outputs.cache-hit != 'true' && steps.reuse_release.outputs.reused != 'true'
+        if: steps.dmg_cache.outputs.cache-hit != 'true' && steps.reuse_release.outputs.reused != 'true'
         env:
           APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -231,7 +234,7 @@ jobs:
           printf '%s\n' "$FOLIO_APP_GRAPH_HASH" > .folio_dmg_graph_hash
 
       - name: Notarize and staple Folio.dmg (if configured in Secrets)
-        if: github.event_name != 'pull_request' && steps.dmg_cache.outputs.cache-hit != 'true' && steps.reuse_release.outputs.reused != 'true'
+        if: steps.dmg_cache.outputs.cache-hit != 'true' && steps.reuse_release.outputs.reused != 'true'
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
@@ -325,6 +328,7 @@ jobs:
 
   build-zed-extension:
     name: Build & Package Folio Zed Extension (wasm32-wasip2)
+    if: github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: macos-26
     outputs:
       extension_version: ${{ steps.meta.outputs.extension_version }}
@@ -333,6 +337,7 @@ jobs:
       - name: Checkout repository (full history for commit count build number)
         uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
 
       - name: Configure Bazel CI profile
