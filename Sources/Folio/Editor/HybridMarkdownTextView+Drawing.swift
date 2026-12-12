@@ -307,7 +307,8 @@ extension HybridMarkdownTextView {
                 borderPath.lineWidth = 1.0
                 borderPath.stroke()
 
-            case .mermaidBlockRendered, .svgBlockRendered, .htmlBlockRendered, .imageRendered, .listBullet, .horizontalRule, .tableRow, .latexPreambleCard,
+            case .mermaidBlockRendered, .svgBlockRendered, .carouselBlockRendered, .htmlBlockRendered, .imageRendered, .listBullet, .horizontalRule, .tableRow,
+                .latexPreambleCard,
                 .latexTheoremCard, .latexAbstractCard, .latexInputCard, .latexEquationNumber, .latexSectionBadge, .latexInlinePill, .latexInlineText,
                 .latexInlineRichText:
                 drawMediaAndBlockDecoration(

@@ -76,6 +76,11 @@ pub enum ZedBlockDecoration {
         is_active: bool,
         line_range: Range<usize>,
     },
+    CarouselCard {
+        slides: Vec<String>,
+        is_active: bool,
+        line_range: Range<usize>,
+    },
     HtmlInlineStyle {
         tag: HtmlInlineTagKind,
         content_range: Range<usize>,
@@ -239,6 +244,11 @@ fn translate_rich_media_decoration(kind: &Kind, range: Range<usize>) -> Option<Z
             svg: svg.clone(),
             width: *width,
             height: *height,
+            is_active: *is_active,
+            line_range: range,
+        }),
+        Kind::CarouselBlock { slides, is_active } => Some(CarouselCard {
+            slides: slides.clone(),
             is_active: *is_active,
             line_range: range,
         }),

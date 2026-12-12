@@ -211,6 +211,49 @@ extension MarkdownStylePass {
             }
         }
 
+        if prettyMode && !hasListContainer && lowerLang == "carousel" && hasClosing && subs.count >= 3 {
+            let bodySource = syntax.string(block.secondary_text)
+            let isCarouselActive =
+                subs.contains(where: { isDocumentLineActive(Int($0.line_number)) })
+                || NSIntersectionRange(fullBlockRange, selectedRange).length > 0
+            let slides = CarouselSlideParser.splitSlides(from: bodySource)
+            if !isCarouselActive && !slides.isEmpty {
+                markLinesHandled(Int(block.start_line), Int(block.end_line))
+                let blockDim: CGFloat = focusMode ? 0.30 : 1.0
+                storage.addAttribute(Styler.noSpellCheckAttributeKey, value: true, range: fullBlockRange)
+                let availW = max(220.0, effectiveContainerWidth - 8.0)
+                let totalCardHeight = CarouselSlideParser.estimateCardHeight(
+                    slides: slides,
+                    availableWidth: availW,
+                    baseDirectoryURL: baseDirectoryURL,
+                    isDark: theme.isDark,
+                    baseFontSize: effectiveBaseSize
+                )
+                let perLineHeight = max(6.0, round(totalCardHeight / CGFloat(subs.count)))
+                let lineRanges = subs.compactMap { MarkdownParsedDocument.nsRange($0.line_range) }
+                collapseCardSourceLines(
+                    lineRanges: lineRanges,
+                    lineHeights: Array(repeating: perLineHeight, count: lineRanges.count),
+                    minFontSize: 4.0,
+                    fontScale: 0.6,
+                    centered: true,
+                    clipLines: false,
+                    trailingSpacing: max(6.0, typography.paragraphSpacing * 0.55)
+                )
+                decorations.lines.append(
+                    LineDecoration(
+                        lineRange: fullBlockRange,
+                        kind: .carouselBlockRendered(
+                            slides: slides,
+                            fullBlockRange: fullBlockRange,
+                            baseDirectoryURL: baseDirectoryURL,
+                            dimFactor: blockDim
+                        )
+                    ))
+                return
+            }
+        }
+
         let listIndent: CGFloat =
             hasListContainer
             ? Self.listTextIndent(

@@ -797,8 +797,10 @@ fn pack_fenced_code_block(
         });
     }
     let mut diagram_slices = Vec::new();
-    let is_diagram = *has_closing_fence
-        && (language.eq_ignore_ascii_case("mermaid") || language.eq_ignore_ascii_case("svg"));
+    let is_rich_body = *has_closing_fence
+        && (language.eq_ignore_ascii_case("mermaid")
+            || language.eq_ignore_ascii_case("svg")
+            || language.eq_ignore_ascii_case("carousel"));
     for sub in body_lines {
         if let SyntaxSubLine::CodeLine {
             line_number,
@@ -807,7 +809,7 @@ fn pack_fenced_code_block(
         } = sub
         {
             if let Some(li) = idx.line(*line_number) {
-                if is_diagram {
+                if is_rich_body {
                     diagram_slices.push(&markdown[li.content_byte_range.clone()]);
                 }
                 bufs.sub_lines.push(OTMarkdownSubLine {
@@ -838,7 +840,7 @@ fn pack_fenced_code_block(
     }
     rec.child_count = (bufs.sub_lines.len() as u32) - rec.child_first;
     rec.primary_text = bufs.arena.push(language);
-    if is_diagram {
+    if is_rich_body {
         let joined = diagram_slices.join("\n");
         rec.secondary_text = bufs.arena.push(joined.trim());
     }
