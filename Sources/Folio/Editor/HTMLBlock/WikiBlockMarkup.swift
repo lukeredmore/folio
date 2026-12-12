@@ -10,6 +10,10 @@ import Foundation
 /// web view.
 enum WikiBlockMarkup {
 
+    static func isWikiSource(_ source: String) -> Bool {
+        source.hasPrefix("---") || source.drop(while: { $0 == " " || $0 == "\t" }).hasPrefix("{{")
+    }
+
     /// The page HTML for `source`, or nil when it is not front matter or an XWiki macro group.
     static func html(for source: String, session: FolioWebSessionSettings = .none) -> String? {
         if source.hasPrefix("---") {

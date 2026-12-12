@@ -1,8 +1,6 @@
 import AppKit
 import SwiftUI
 
-public typealias SelectionCommentsBannerView = SelectionCommentsSidebarView
-
 public struct SelectionCommentsSidebarView: View {
     let viewModel: EditorWorkspaceViewModel
 

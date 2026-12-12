@@ -270,7 +270,8 @@ final class HTMLBlockWebView: WKWebView, WKNavigationDelegate {
             selection = next
             blockDelegate?.htmlBlockWebView(self, didChangeSelection: next)
         case "embeds":
-            embedPlacements = Self.embedPlacements(from: message)
+            let isWiki = WikiBlockMarkup.isWikiSource(source)
+            embedPlacements = isWiki ? Self.embedPlacements(from: message) : []
             syncEmbedViews()
         case "click":
             let offset = (message["offset"] as? NSNumber)?.intValue

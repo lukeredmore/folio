@@ -434,7 +434,8 @@ public final class EditorPreferencesStore {
             recentFileURLs = []
         }
 
-        remoteWorkspaceManager.objectWillChange
+        remoteWorkspaceManager.$mounts
+            .dropFirst()
             .sink { [weak self] _ in
                 Task { @MainActor [weak self] in
                     self?.syncMediaSSHAuthConfig()

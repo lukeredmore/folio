@@ -33,6 +33,7 @@ extension EditorWorkspaceViewModel {
         let hasSavedSession = sessionKey(Self.hasSavedDocumentSessionDefaultsKey).map { resolvedDefaults.bool(forKey: $0) } ?? false
         let savedIsDirty = sessionKey(Self.unsavedBufferIsDirtyDefaultsKey).map { resolvedDefaults.bool(forKey: $0) } ?? false
         let savedBufferText = sessionKey(Self.unsavedBufferTextDefaultsKey).flatMap { resolvedDefaults.string(forKey: $0) }
+        let savedBufferBaseText = sessionKey(Self.unsavedBufferBaseTextDefaultsKey).flatMap { resolvedDefaults.string(forKey: $0) }
         let hadSavedFilePath = sessionKey(Self.currentFilePathDefaultsKey).flatMap { resolvedDefaults.string(forKey: $0) } != nil
         let emptyDocument = sessionSource == .none ? Self.untitledDocumentTemplate : Self.defaultWelcomeDocument
 
@@ -70,7 +71,15 @@ extension EditorWorkspaceViewModel {
 
         self.currentFileURL = initialFileURL
         self.markdownText = initialContent
-        self.lastSavedDiskContent = initialFileURL != nil ? ((try? String(contentsOf: initialFileURL!, encoding: .utf8)) ?? initialContent) : initialContent
+        if let initialFileURL {
+            if initialIsDirty, let savedBufferBaseText {
+                self.lastSavedDiskContent = savedBufferBaseText
+            } else {
+                self.lastSavedDiskContent = (try? String(contentsOf: initialFileURL, encoding: .utf8)) ?? initialContent
+            }
+        } else {
+            self.lastSavedDiskContent = initialContent
+        }
         self.isDirty = initialIsDirty
         self.stats = DocumentStats.compute(for: initialContent)
 

@@ -48,13 +48,23 @@ extension EditorWorkspaceViewModel {
         }
     }
 
-    /// Closes the open document without writing it back when it is the deleted item or inside it.
+    /// Closes the open document without writing it back across all open tabs when it is the deleted item or inside it.
     private func releaseCurrentFileIfDeleting(_ url: URL) {
         let target = url.standardizedFileURL.path
-        if let pending = untouchedNewFile, Self.path(pending.url.standardizedFileURL.path, isWithin: target) {
+        let candidates = windowRegistry?.viewModels ?? [self]
+        for vm in candidates {
+            vm.releaseOwnFileIfDeleting(targetPath: target)
+        }
+        if !candidates.contains(where: { $0 === self }) {
+            releaseOwnFileIfDeleting(targetPath: target)
+        }
+    }
+
+    private func releaseOwnFileIfDeleting(targetPath: String) {
+        if let pending = untouchedNewFile, Self.path(pending.url.standardizedFileURL.path, isWithin: targetPath) {
             untouchedNewFile = nil
         }
-        guard let current = currentFileURL, Self.path(current.standardizedFileURL.path, isWithin: target) else { return }
+        guard let current = currentFileURL, Self.path(current.standardizedFileURL.path, isWithin: targetPath) else { return }
         pendingAutoSaveWorkItem?.cancel()
         pendingAutoSaveWorkItem = nil
         lastSavedDiskContent = markdownText

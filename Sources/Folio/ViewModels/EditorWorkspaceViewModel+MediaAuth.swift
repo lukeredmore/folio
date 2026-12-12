@@ -12,6 +12,7 @@ extension EditorWorkspaceViewModel {
     public static let currentFilePathDefaultsKey = "Folio.CurrentFilePath.v1"
     public static let currentFileBookmarkDefaultsKey = "Folio.CurrentFileBookmark.v1"
     public static let unsavedBufferTextDefaultsKey = "Folio.UnsavedBufferText.v1"
+    public static let unsavedBufferBaseTextDefaultsKey = "Folio.UnsavedBufferBaseText.v1"
     public static let unsavedBufferIsDirtyDefaultsKey = "Folio.UnsavedBufferIsDirty.v1"
     public static let hasSavedDocumentSessionDefaultsKey = "Folio.HasSavedDocumentSession.v1"
     public static let recentFilePathsDefaultsKey = "Folio.RecentFilePaths.v1"

@@ -11,15 +11,15 @@ enum LaTeXMasterDirective: Hashable, Sendable {
 
     /// Parses one source line. Returns nil when the line is not one of the magic comments.
     static func parse(line: String) -> LaTeXMasterDirective? {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("%") else { return nil }
-        let body = trimmed.drop { $0 == "%" }.trimmingCharacters(in: .whitespaces)
+        let body = trimmed.drop { $0 == "%" }.trimmingCharacters(in: .whitespacesAndNewlines)
         if body.lowercased().hasPrefix("!tex root"), let equals = body.firstIndex(of: "=") {
-            let path = body[body.index(after: equals)...].trimmingCharacters(in: .whitespaces)
+            let path = body[body.index(after: equals)...].trimmingCharacters(in: .whitespacesAndNewlines)
             return path.isEmpty ? nil : .texRoot(path)
         }
         guard let key = body.range(of: "TeX-master:") else { return nil }
-        let value = body[key.upperBound...].trimmingCharacters(in: .whitespaces)
+        let value = body[key.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
         if value == "t" { return .isMaster }
         guard value.hasPrefix("\""), let close = value.dropFirst().firstIndex(of: "\"") else { return nil }
         let name = String(value[value.index(after: value.startIndex)..<close])

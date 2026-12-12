@@ -19,6 +19,12 @@
       "expected": "- First bullet\n- ˇ"
     },
     {
+      "id": "newline_emoji_unordered_bullet_item",
+      "action": "newline",
+      "input": "- 😀ˇ",
+      "expected": "- 😀\n- ˇ"
+    },
+    {
       "id": "newline_empty_unordered_bullet_clears_line",
       "action": "newline",
       "input": "  *   ˇ",

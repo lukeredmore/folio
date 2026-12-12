@@ -2,34 +2,6 @@ import Foundation
 
 extension SelectionComment {
 
-    public static let companionFileSuffix = ".comments.folio.md"
-
-    /// Returns the primary companion comments file URL immediately next to `fileURL`.
-    /// For `/path/to/Architecture.md`, this produces `/path/to/Architecture.comments.folio.md`.
-    public static func companionCommentsURL(for fileURL: URL) -> URL {
-        let directory = fileURL.deletingLastPathComponent()
-        let filename = fileURL.lastPathComponent
-        let lower = filename.lowercased()
-        if lower.hasSuffix(companionFileSuffix) {
-            return fileURL
-        }
-        let stem = fileURL.deletingPathExtension().lastPathComponent
-        let baseName = stem.isEmpty ? filename : stem
-        return directory.appendingPathComponent("\(baseName)\(companionFileSuffix)")
-    }
-
-    /// Returns all candidate companion file URLs next to `fileURL` (both `<stem>.comments.folio.md`
-    /// and `<filename>.comments.folio.md`) so user-created or tool-created files with either naming work seamlessly.
-    public static func candidateCompanionURLs(for fileURL: URL) -> [URL] {
-        let primary = companionCommentsURL(for: fileURL)
-        let directory = fileURL.deletingLastPathComponent()
-        let fullNamed = directory.appendingPathComponent("\(fileURL.lastPathComponent)\(companionFileSuffix)")
-        if primary.standardizedFileURL == fullNamed.standardizedFileURL {
-            return [primary]
-        }
-        return [primary, fullNamed]
-    }
-
     /// Serializes comments into the companion `.comments.folio.md` file format.
     public static func serializeCompanionMarkdown(
         _ comments: [SelectionComment],
@@ -61,9 +33,27 @@ extension SelectionComment {
             return []
         }
 
-        let rawBlocks = normalized.components(separatedBy: "\n\n---\n\n")
-        var parsedComments: [SelectionComment] = []
         let baseTime = Date()
+        let rawChunks = normalized.components(separatedBy: "\n\n---\n\n")
+        var rawBlocks: [String] = []
+        for chunk in rawChunks {
+            let trimmedLead = chunk.trimmingCharacters(in: .whitespacesAndNewlines)
+            let startsNewBlock =
+                !trimmedLead.isEmpty
+                && parseSingleCompanionBlock(
+                    trimmedLead,
+                    inDocumentText: documentText,
+                    theme: theme,
+                    typography: typography,
+                    createdAt: baseTime
+                ) != nil
+            if rawBlocks.isEmpty || startsNewBlock {
+                rawBlocks.append(chunk)
+            } else {
+                rawBlocks[rawBlocks.count - 1] += "\n\n---\n\n" + chunk
+            }
+        }
+        var parsedComments: [SelectionComment] = []
 
         for (index, rawBlock) in rawBlocks.enumerated() {
             let trimmedBlock = rawBlock.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -405,7 +405,7 @@ unsafe fn visit_block_node(
         _ => {
             let t_ptr = cmark_node_get_type_string(node);
             if !t_ptr.is_null() && CStr::from_ptr(t_ptr).to_bytes() == b"table" {
-                visit_table_node(node, sl, el, ctx.bq_depth > 0, state);
+                visit_table_node(node, sl, el, ctx, state);
             }
         }
     }
@@ -989,7 +989,7 @@ unsafe fn visit_table_node(
     node: *mut CmarkNode,
     sl: u32,
     el: u32,
-    in_blockquote: bool,
+    ctx: &ContainerCtx,
     state: &mut CstBuildState<'_>,
 ) {
     if state.extension_leaf_mask[sl as usize] {
@@ -1018,18 +1018,42 @@ unsafe fn visit_table_node(
         let Some(r_info) = state.line_index.line(ln) else {
             continue;
         };
-        let content_line = &state.markdown[r_info.content_byte_range.clone()];
+        let (row_start_byte, row_first_nonspace_byte) =
+            if ctx.bq_depth > 0 || !ctx.list_indents.is_empty() {
+                let raw_line = &state.markdown.as_bytes()[r_info.content_byte_range.clone()];
+                let stripped = strip_line_containers(raw_line, ctx.bq_depth, &ctx.list_indents);
+                if ln == sl && !stripped.all_containers_matched {
+                    let sc_byte = super::editing::snap_boundary_left(
+                        state.markdown,
+                        (r_info.content_byte_range.start + (table_sc as usize - 1))
+                            .min(r_info.content_byte_range.end),
+                    );
+                    (sc_byte, sc_byte)
+                } else {
+                    (
+                        r_info.content_byte_range.start + stripped.content_start_byte,
+                        r_info.content_byte_range.start + stripped.first_nonspace_byte,
+                    )
+                }
+            } else {
+                (r_info.byte_range.start, r_info.first_nonspace_byte)
+            };
+        let content_line = &state.markdown[row_start_byte..r_info.content_byte_range.end];
         let is_sep = ln == sl + 1;
         let is_header = !is_sep
             && !row_node.is_null()
             && cmark_gfm_extensions_get_table_row_is_header(row_node) != 0;
-        let row_spans = parse_table_row_spans(
+        let mut row_spans = parse_table_row_spans(
             content_line,
-            r_info.byte_range.start,
+            row_start_byte,
             r_info.byte_range.end,
             ln,
             (is_header, is_sep, body_idx),
         );
+        if row_start_byte > r_info.byte_range.start {
+            row_spans.line_bytes.start = r_info.byte_range.start;
+            row_spans.content_bytes.start = r_info.content_byte_range.start;
+        }
         if !is_header && !is_sep {
             body_idx += 1;
         }
@@ -1039,7 +1063,7 @@ unsafe fn visit_table_node(
                     row_node,
                     &row_spans,
                     table_sc,
-                    r_info.first_nonspace_byte,
+                    row_first_nonspace_byte,
                     state,
                 );
             }
@@ -1052,7 +1076,7 @@ unsafe fn visit_table_node(
         start_line: sl,
         end_line: el,
         prefix_max_end_line: 0,
-        in_blockquote,
+        in_blockquote: ctx.bq_depth > 0,
         in_webview_html_block: false,
         byte_range: s_info.byte_range.start..e_info.byte_range.end,
         content_byte_range: s_info.content_byte_range.start..e_info.content_byte_range.end,

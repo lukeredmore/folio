@@ -116,6 +116,7 @@ extension FolioMediaImageCache {
         let key = canonicalCacheKey(for: rawSource, baseDirectoryURL: baseDirectoryURL, isDark: isDark)
         lock.lock()
         let animated = animatedFramesCache[key]
+        if animated != nil { touchOrder(key, in: &animatedCacheOrder) }
         lock.unlock()
         if let animated = animated, animated.frames.count > 1 {
             return (animated.frame(at: time), true)
@@ -179,7 +180,7 @@ extension FolioMediaImageCache {
         inFlightLocalVideoKeys.insert(cacheKey)
         lock.unlock()
 
-        remoteFetchQueue.async { [weak self] in
+        remoteFetchQueue.addOperation { [weak self] in
             guard let self = self else { return }
             let span = EditorPerfPhase.mediaDecode.begin()
             let thumbnail = Self.extractVideoThumbnail(from: fileURL)
@@ -187,13 +188,15 @@ extension FolioMediaImageCache {
 
             self.lock.lock()
             self.inFlightLocalVideoKeys.remove(cacheKey)
+            var evictedVideos: [URL] = []
             if let thumbnail {
                 self.failedLocalVideoKeys.remove(cacheKey)
-                self.imageCache[cacheKey] = thumbnail
+                evictedVideos = self.insertImageUnlocked(thumbnail, forKey: cacheKey)
             } else {
                 self.failedLocalVideoKeys.insert(cacheKey)
             }
             self.lock.unlock()
+            self.removeTemporaryVideos(evictedVideos)
 
             if thumbnail != nil {
                 DispatchQueue.main.async {

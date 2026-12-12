@@ -260,3 +260,94 @@ fn test_keystroke_controller_utf8_highlight_heading_zero_and_checkbox_shortcuts(
         }
     );
 }
+
+#[test]
+fn test_math_canvas_fraction_y_positions_and_unicode_navigation_and_tab_cursor() {
+    use folio_zed_extension::{build_gpui_math_canvas, math_descriptor_to_canvas};
+
+    let desc = build_gpui_math_canvas(r"\frac{1}{2}", 16.0, false);
+    let canvas = math_descriptor_to_canvas(&desc, 0xFF_FF_FF_FF, None);
+    let num_y = canvas
+        .glyph_runs
+        .iter()
+        .find(|g| g.text == "1")
+        .expect("numerator 1")
+        .y;
+    let den_y = canvas
+        .glyph_runs
+        .iter()
+        .find(|g| g.text == "2")
+        .expect("denominator 2")
+        .y;
+    let bar_y = canvas.quads.first().expect("fraction bar").y;
+    assert!(
+        num_y < bar_y && bar_y < den_y,
+        "expected num_y ({num_y}) < bar_y ({bar_y}) < den_y ({den_y})"
+    );
+    assert!(bar_y > 0.0);
+
+    let plain = |key| KeystrokeInput {
+        key,
+        platform: false,
+        control: false,
+        alt: false,
+        shift: false,
+        function: false,
+    };
+
+    // "😀abc\n0123456": line 2 starts at byte 8; cursor after "😀a" (byte 5, char col 2) -> down lands at '2' (byte 10)
+    let emoji_doc = "😀abc\n0123456";
+    assert_eq!(
+        evaluate_markdown_keystroke(emoji_doc, 5..5, 5, 5, &plain("down")),
+        KeystrokeDecision::SelectRange(10..10)
+    );
+    assert_eq!(
+        evaluate_markdown_keystroke(emoji_doc, 10..10, 10, 10, &plain("up")),
+        KeystrokeDecision::SelectRange(5..5)
+    );
+
+    // CRLF End lands before '\r'
+    assert_eq!(
+        evaluate_markdown_keystroke("abc\r\ndef", 0..0, 0, 0, &plain("end")),
+        KeystrokeDecision::SelectRange(3..3)
+    );
+
+    // Tab and Shift+Tab on list line keep cursor offset shifted with the text,
+    // while prose starting with a decimal number ("3.14") inserts spaces at the cursor.
+    assert_eq!(
+        evaluate_markdown_keystroke("- item", 6..6, 6, 6, &plain("tab")),
+        KeystrokeDecision::SourceEdit {
+            edit_range: 0..0,
+            replacement: "  ".to_string(),
+            post_selection: Some(8..8),
+        }
+    );
+    assert_eq!(
+        evaluate_markdown_keystroke("1) item", 7..7, 7, 7, &plain("tab")),
+        KeystrokeDecision::SourceEdit {
+            edit_range: 0..0,
+            replacement: "  ".to_string(),
+            post_selection: Some(9..9),
+        }
+    );
+    assert_eq!(
+        evaluate_markdown_keystroke("3.14 is pi", 4..4, 4, 4, &plain("tab")),
+        KeystrokeDecision::SourceEdit {
+            edit_range: 4..4,
+            replacement: "  ".to_string(),
+            post_selection: Some(6..6),
+        }
+    );
+    let shift_tab = KeystrokeInput {
+        shift: true,
+        ..plain("tab")
+    };
+    assert_eq!(
+        evaluate_markdown_keystroke(" - item", 7..7, 7, 7, &shift_tab),
+        KeystrokeDecision::SourceEdit {
+            edit_range: 0..1,
+            replacement: String::new(),
+            post_selection: Some(6..6),
+        }
+    );
+}

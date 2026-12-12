@@ -304,4 +304,77 @@ final class WikiBlockMarkupTests: XCTestCase {
         XCTAssertFalse(FolioMediaImageCache.buildCurlShellCommand(for: sftp, commandPrefix: "curl", cookieFile: "/c").contains("-b"))
         XCTAssertFalse(FolioMediaImageCache.buildCurlShellCommand(for: https, commandPrefix: "curl").contains("-b"))
     }
+
+    @MainActor
+    func testRawHTMLDoesNotEnableLiveEmbedsAndEmbedNavigationEnforcesTrustedDomains() async throws {
+        let style = HTMLBlockPageStyle(theme: .daylight, typography: .default, webSession: Self.session)
+        let rawAttack = #"<div class="folio-wiki-live" data-embed-url="https://ops.intranet.example/admin">x</div>"#
+        let rawDoc = HTMLBlockPage.document(source: rawAttack, style: style)
+        XCTAssertFalse(rawDoc.contains("data-folio-wiki-root=\"1\""))
+
+        let wikiDoc = HTMLBlockPage.document(
+            source: #"{{iframe url="https://ops.intranet.example/health"/}}"#,
+            style: style
+        )
+        XCTAssertTrue(wikiDoc.contains("data-folio-wiki-root=\"1\""))
+
+        let trustedURL = try XCTUnwrap(URL(string: "https://ops.intranet.example/dashboard"))
+        let untrustedURL = try XCTUnwrap(URL(string: "https://attacker.example/steal"))
+        var openedExternally: URL?
+        XCTAssertEqual(
+            HTMLBlockEmbedView.navigationPolicy(
+                for: trustedURL,
+                navigationType: .other,
+                session: Self.session
+            ),
+            .allow
+        )
+        XCTAssertEqual(
+            HTMLBlockEmbedView.navigationPolicy(
+                for: untrustedURL,
+                navigationType: .other,
+                session: Self.session,
+                openExternally: { openedExternally = $0 }
+            ),
+            .cancel
+        )
+        XCTAssertNil(openedExternally)
+        XCTAssertEqual(
+            HTMLBlockEmbedView.navigationPolicy(
+                for: untrustedURL,
+                navigationType: .linkActivated,
+                session: Self.session,
+                openExternally: { openedExternally = $0 }
+            ),
+            .cancel
+        )
+        XCTAssertEqual(openedExternally, untrustedURL)
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "folio-cookie-clear-\(UUID().uuidString)"
+        )
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cookieFile = dir.appendingPathComponent("cookies.txt")
+        try ".intranet.example\tTRUE\t/\tTRUE\t0\tsession\tsecret1\n".write(
+            to: cookieFile,
+            atomically: true,
+            encoding: .utf8
+        )
+        let session = FolioWebSession()
+        session.settings = FolioWebSessionSettings(
+            cookieFilePath: cookieFile.path,
+            trustedDomains: ["intranet.example"],
+            wikiBaseURL: "",
+            embedTemplates: [:]
+        )
+        await FolioEmbedDataStore.prepare(session: session)
+        let loaded = await FolioEmbedDataStore.store.httpCookieStore.allCookies()
+        XCTAssertTrue(loaded.contains(where: { $0.name == "session" && $0.value == "secret1" }))
+
+        let clearedSession = FolioWebSession()
+        await FolioEmbedDataStore.prepare(session: clearedSession)
+        let afterClear = await FolioEmbedDataStore.store.httpCookieStore.allCookies()
+        XCTAssertTrue(afterClear.isEmpty, "Clearing cookie file must purge existing cookies from FolioEmbedDataStore")
+    }
 }

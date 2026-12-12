@@ -228,6 +228,7 @@ extension EditorWorkspaceViewModel {
                         if remoteWorkspaceManager.isRemoteURL(fileNode.url) {
                             enqueueRemoteUpload(updated, to: fileNode.url)
                         }
+                        windowRegistry?.fileWasWritten(fileNode.url, content: updated, by: self)
                         modifiedFilesCount += 1
                     }
                 }
@@ -274,6 +275,7 @@ extension EditorWorkspaceViewModel {
                 if remoteWorkspaceManager.isRemoteURL(match.fileURL) {
                     enqueueRemoteUpload(updated, to: match.fileURL)
                 }
+                windowRegistry?.fileWasWritten(match.fileURL, content: updated, by: self)
             }
         }
         performWorkspaceSearch()

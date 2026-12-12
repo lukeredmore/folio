@@ -1,6 +1,53 @@
 import Foundation
 
 public struct SelectionComment: Identifiable, Equatable, Sendable {
+    public static let companionFileSuffix = ".comments.folio.md"
+
+    /// Returns the primary companion comments file URL immediately next to `fileURL`.
+    /// For `/path/to/Architecture.md`, this produces `/path/to/Architecture.comments.folio.md`.
+    /// Non-`.md` files keep their extension (`/path/to/paper.tex.comments.folio.md`) so `paper.md` and `paper.tex` never collide.
+    public static func companionCommentsURL(for fileURL: URL) -> URL {
+        let directory = fileURL.deletingLastPathComponent()
+        let filename = fileURL.lastPathComponent
+        let lower = filename.lowercased()
+        if lower.hasSuffix(companionFileSuffix) {
+            return fileURL
+        }
+        let ext = fileURL.pathExtension.lowercased()
+        if ext.isEmpty || ext == "md" {
+            let stem = fileURL.deletingPathExtension().lastPathComponent
+            let baseName = stem.isEmpty ? filename : stem
+            return directory.appendingPathComponent("\(baseName)\(companionFileSuffix)")
+        }
+        return directory.appendingPathComponent("\(filename)\(companionFileSuffix)")
+    }
+
+    /// Returns all candidate companion file URLs next to `fileURL` (both `<stem>.comments.folio.md`
+    /// and `<filename>.comments.folio.md`) when unambiguous, so legacy or hand-created files still load.
+    public static func candidateCompanionURLs(for fileURL: URL) -> [URL] {
+        let primary = companionCommentsURL(for: fileURL)
+        let directory = fileURL.deletingLastPathComponent()
+        let fullNamed = directory.appendingPathComponent("\(fileURL.lastPathComponent)\(companionFileSuffix)")
+        let ext = fileURL.pathExtension.lowercased()
+        if ext.isEmpty || ext == "md" {
+            if primary.standardizedFileURL == fullNamed.standardizedFileURL {
+                return [primary]
+            }
+            return [primary, fullNamed]
+        }
+        let stem = fileURL.deletingPathExtension().lastPathComponent
+        guard !stem.isEmpty else { return [primary] }
+        let siblingMarkdown = directory.appendingPathComponent("\(stem).md")
+        if FileManager.default.fileExists(atPath: siblingMarkdown.path) {
+            return [primary]
+        }
+        let legacyStemNamed = directory.appendingPathComponent("\(stem)\(companionFileSuffix)")
+        if primary.standardizedFileURL == legacyStemNamed.standardizedFileURL {
+            return [primary]
+        }
+        return [primary, legacyStemNamed]
+    }
+
     public let id: UUID
     public var range: NSRange
     public var selectedRawText: String

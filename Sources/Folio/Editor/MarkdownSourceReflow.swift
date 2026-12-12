@@ -19,7 +19,7 @@ public enum MarkdownSourceReflow {
     public static func reflowParagraph(in text: String, line: Int, width: Int) -> ParagraphEdit? {
         guard width > 0, line > 0 else { return nil }
         return text.withCString { ptr -> ParagraphEdit? in
-            let result = ot_engine_reflow_paragraph_at_line(ptr, UInt32(line), UInt32(width))
+            let result = ot_engine_reflow_paragraph_at_line(ptr, UInt32(clamping: line), UInt32(clamping: width))
             defer { ot_engine_free_paragraph_reflow(result) }
             guard result.found, let replacementPtr = result.replacement else { return nil }
             let lines = Int(result.start_line)...Int(result.end_line)
@@ -32,7 +32,7 @@ public enum MarkdownSourceReflow {
     public static func reflowDocument(_ text: String, width: Int) -> String {
         guard width > 0 else { return text }
         return text.withCString { ptr -> String in
-            guard let out = ot_engine_reflow_markdown(ptr, UInt32(width)) else { return text }
+            guard let out = ot_engine_reflow_markdown(ptr, UInt32(clamping: width)) else { return text }
             defer { ot_engine_free_string(out) }
             return String(cString: out)
         }

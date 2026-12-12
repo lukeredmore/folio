@@ -262,4 +262,33 @@ final class RemoteImageUrlAndAuthTests: XCTestCase {
         XCTAssertTrue(folders.contains("/opt/homebrew/bin"))
         XCTAssertTrue(FolioShellSearchPath.environment["PATH"]?.contains("/usr/local/bin") ?? false)
     }
+
+    func testMediaImageCacheLRUEvictionAndSingleSlotInlineSVGStorage() throws {
+        let cache = FolioMediaImageCache()
+        _ = cache.image(for: #"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"></svg>"#)
+        XCTAssertEqual(cache.imageCache.count, 1, "Inline SVG must occupy only one imageCache slot")
+
+        let dir = try makeTemporaryDirectory("folio-media-lru")
+        let tempVideo = dir.appendingPathComponent("evicted.mp4")
+        try Data("stub".utf8).write(to: tempVideo)
+
+        let cap = FolioMediaImageCache.maxImageCacheEntries
+        let img = NSImage(size: NSSize(width: 4, height: 4))
+        let cache2 = FolioMediaImageCache()
+        for idx in 0..<cap {
+            let key = "remote:https://example.com/\(idx).png"
+            if idx == 1 {
+                cache2.remoteVideoFileURLs[key] = tempVideo
+            }
+            cache2.storeImage(img, forKey: key)
+        }
+        // Touch key 0 so key 1 is least-recently-used when key `cap` is inserted.
+        _ = cache2.image(for: "https://example.com/0.png")
+        cache2.storeImage(img, forKey: "remote:https://example.com/\(cap).png")
+
+        XCTAssertEqual(cache2.imageCache.count, cap)
+        XCTAssertNotNil(cache2.imageCache["remote:https://example.com/0.png"])
+        XCTAssertNil(cache2.imageCache["remote:https://example.com/1.png"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempVideo.path))
+    }
 }

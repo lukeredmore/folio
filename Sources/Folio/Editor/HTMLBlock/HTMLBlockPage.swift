@@ -90,13 +90,16 @@ enum HTMLBlockPage {
     }
 
     static func document(source: String, style: HTMLBlockPageStyle) -> String {
-        """
-        <!DOCTYPE html>
-        <html><head><meta charset="utf-8">
-        <meta http-equiv="Content-Security-Policy" content="\(contentSecurityPolicy)">
-        <style>\(stylesheet(style))</style>
-        </head><body><div id="folio-root">\(WikiBlockMarkup.html(for: source, session: style.webSession) ?? HTMLBlockMarkup.annotatedMarkup(source))</div></body></html>
-        """
+        let wikiHTML = WikiBlockMarkup.html(for: source, session: style.webSession)
+        let rootAttr = wikiHTML != nil ? " data-folio-wiki-root=\"1\"" : ""
+        let bodyHTML = wikiHTML ?? HTMLBlockMarkup.annotatedMarkup(source)
+        return """
+            <!DOCTYPE html>
+            <html><head><meta charset="utf-8">
+            <meta http-equiv="Content-Security-Policy" content="\(contentSecurityPolicy)">
+            <style>\(stylesheet(style))</style>
+            </head><body><div id="folio-root"\(rootAttr)>\(bodyHTML)</div></body></html>
+            """
     }
 
     static func stylesheet(_ style: HTMLBlockPageStyle) -> String {
@@ -296,6 +299,7 @@ enum HTMLBlockPage {
 
               let lastEmbeds = '';
               const reportEmbeds = () => {
+                if (!root.dataset.folioWikiRoot) return;
                 // A closed <details> keeps a laid-out size for its content, so ask whether the
                 // placeholder renders, not whether it has a size.
                 const shows = (el) => !el.closest('details:not([open])')

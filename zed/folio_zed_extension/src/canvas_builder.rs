@@ -4,7 +4,7 @@ use crate::extension_types::{
 };
 use crate::inlay_folding::ZedBlockDecoration;
 use crate::math_canvas::{GpuiMathCanvasDescriptor, GpuiMathPrimitive};
-use folio_engine::markdown::{analyze_markdown_document, TaskCheckboxSpan};
+use folio_engine::markdown::TaskCheckboxSpan;
 
 /// Converts a `GpuiMathCanvasDescriptor` into a Zed `v0.8.0` `CanvasElement`.
 pub fn math_descriptor_to_canvas(
@@ -42,7 +42,7 @@ pub fn math_descriptor_to_canvas(
             } => {
                 glyph_runs.push(CanvasGlyphRun {
                     x: origin_x + pad,
-                    y: (baseline_y + pad - font_size * 0.8).max(0.0),
+                    y: (pad + desc.ascent + baseline_y).max(0.0),
                     text: text.clone(),
                     color: fg,
                     font_size: *font_size,
@@ -59,7 +59,7 @@ pub fn math_descriptor_to_canvas(
             } => {
                 quads.push(CanvasQuad {
                     x: x + pad,
-                    y: y + pad,
+                    y: (pad + desc.ascent + y).max(0.0),
                     width: *w,
                     height: (*h).max(1.2),
                     background_color: fg,
@@ -79,17 +79,6 @@ pub fn math_descriptor_to_canvas(
 
 /// Appends interactive task-list checkbox inline folds (`- [ ]` <-> `- [x]`) on inactive rows,
 /// sourced from `cmark-gfm` CST tasklist spans so code fences are never falsely matched.
-pub fn append_task_checkbox_folds(
-    text: &str,
-    cursor_byte: usize,
-    accent: u32,
-    muted: u32,
-    out: &mut Vec<InlineFoldDecoration>,
-) {
-    let analysis = analyze_markdown_document(text, cursor_byte, false, false);
-    append_task_checkbox_folds_from_spans(&analysis.task_checkboxes, accent, muted, out);
-}
-
 pub fn append_task_checkbox_folds_from_spans(
     checkboxes: &[TaskCheckboxSpan],
     accent: u32,

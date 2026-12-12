@@ -197,8 +197,8 @@ enum FolioEmbedDataStore {
     static let store = WKWebsiteDataStore.nonPersistent()
     private static var copy: (path: String?, modified: Date?, task: Task<Void, Never>)?
 
-    /// Copies the cookie file into the store when it changed since the last copy, and waits
-    /// for the copy to finish.
+    /// Copies the cookie file into the store when it changed since the last copy, removing
+    /// stale cookies first, and waits for the update to finish.
     static func prepare(session: FolioWebSession = .shared) async {
         let path = session.activeCookieFilePath
         let modified = session.cookieFileModificationDate
@@ -206,9 +206,14 @@ enum FolioEmbedDataStore {
             await copy.task.value
             return
         }
+        let previousTask = copy?.task
         let cookies = session.readCookies()
         let cookieStore = store.httpCookieStore
         let task = Task { @MainActor in
+            await previousTask?.value
+            for existing in await cookieStore.allCookies() {
+                await cookieStore.deleteCookie(existing)
+            }
             for cookie in cookies {
                 await cookieStore.setCookie(cookie)
             }

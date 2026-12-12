@@ -215,7 +215,7 @@ public final class MarkdownLiveStyler {
                     continue
                 }
                 if ch == 0x5C {
-                    cursor += 2
+                    cursor = cursor + 1 < boundary ? cursor + 2 : cursor + 1
                     continue
                 }
                 if ch == 0x25 {

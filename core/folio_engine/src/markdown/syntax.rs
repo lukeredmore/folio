@@ -418,38 +418,6 @@ pub struct MarkdownSyntaxDocument {
     pub whitespace_spans: Vec<SyntaxWhitespaceSpan>,
 }
 
-impl MarkdownSyntaxDocument {
-    pub fn blocks_overlapping_lines(
-        &self,
-        start_line: u32,
-        end_line: u32,
-    ) -> impl Iterator<Item = &SyntaxBlock> {
-        let first = self
-            .blocks
-            .partition_point(|b| b.prefix_max_end_line < start_line);
-        let last = self.blocks.partition_point(|b| b.start_line <= end_line);
-        self.blocks[first..last]
-            .iter()
-            .filter(move |b| b.start_line <= end_line && b.end_line >= start_line)
-    }
-
-    pub fn inlines_overlapping_lines(
-        &self,
-        start_line: u32,
-        end_line: u32,
-    ) -> impl Iterator<Item = &SyntaxInline> {
-        let first = self
-            .inlines
-            .partition_point(|inl| inl.prefix_max_end_line < start_line);
-        let last = self
-            .inlines
-            .partition_point(|inl| inl.start_line <= end_line);
-        self.inlines[first..last]
-            .iter()
-            .filter(move |inl| inl.start_line <= end_line && inl.end_line >= start_line)
-    }
-}
-
 pub(crate) fn compute_block_prefix_max(blocks: &mut [SyntaxBlock]) {
     let mut max_end = 0u32;
     for block in blocks {

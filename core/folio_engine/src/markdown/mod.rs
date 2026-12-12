@@ -15,14 +15,18 @@ pub mod types;
 pub mod wiki_blocks;
 pub mod xml_attr;
 
-pub use analyzer::{analyze_markdown_document, analyze_markdown_document_with_options};
+pub use analyzer::{
+    analyze_markdown_document, analyze_markdown_document_for_decorations,
+    analyze_markdown_document_with_options,
+};
 pub use carousel::{is_carousel_slide_separator, split_carousel_slides};
 pub use cmark_sys::{render_gfm_to_html, render_markdown_to_html, DEFAULT_GFM_EXTENSIONS};
 pub use cst_parser::{parse_markdown_syntax, parse_markdown_syntax_default};
 pub use editing::{
     apply_newline_at_cursor, edit_newline, edit_set_heading_level, edit_symmetric_delimiter,
     edit_toggle_heading_level, edit_toggle_task_checkbox, set_heading_level_at_cursor,
-    toggle_symmetric_delimiter, toggle_task_checkbox_at_cursor, SpanEdit,
+    snap_boundary_left, snap_boundary_right, toggle_symmetric_delimiter,
+    toggle_task_checkbox_at_cursor, word_span_at, SpanEdit,
 };
 pub use html_block_classify::html_block_renders_in_webview;
 pub use line_index::{

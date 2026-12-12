@@ -348,3 +348,42 @@ fn test_html_block_renders_in_webview_matches_swift_classifier() {
         }
     )));
 }
+
+#[test]
+fn test_blockquoted_table_strips_quote_markers_and_deep_inline_html_is_bounded() {
+    use folio_engine::markdown::SyntaxInlineKind;
+
+    let bq_table = "> | **A** | B |\n> |---|---|\n> | 1 | 2 |\n";
+    let doc = parse_markdown_syntax(bq_table, false, 20_000);
+    let rows = doc
+        .blocks
+        .iter()
+        .find_map(|b| match &b.kind {
+            SyntaxBlockKind::Table { rows, .. } => Some(rows),
+            _ => None,
+        })
+        .expect("expected table inside blockquote");
+    assert_eq!(rows[0].column_texts(), vec!["**A**", "B"]);
+    assert_eq!(rows[2].column_texts(), vec!["1", "2"]);
+    assert!(bq_table[rows[0].cells[0].leading_delimiter_bytes.clone()].starts_with('|'));
+    assert!(doc
+        .inlines
+        .iter()
+        .any(|inl| inl.in_table_cell && matches!(inl.kind, SyntaxInlineKind::Strong)));
+
+    let list_table = "- | A | B |\n  |---|---|\n  | 1 | 2 |\n";
+    let list_doc = parse_markdown_syntax(list_table, false, 20_000);
+    let list_rows = list_doc
+        .blocks
+        .iter()
+        .find_map(|b| match &b.kind {
+            SyntaxBlockKind::Table { rows, .. } => Some(rows),
+            _ => None,
+        })
+        .expect("expected table inside list item");
+    assert!(list_table[list_rows[0].cells[0].leading_delimiter_bytes.clone()].starts_with('|'));
+
+    let deep_html = format!("{}x{}", "<span>\n".repeat(300), "</span>\n".repeat(300));
+    let deep_doc = parse_markdown_syntax(&deep_html, false, 20_000);
+    assert!(!deep_doc.blocks.is_empty());
+}

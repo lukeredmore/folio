@@ -181,10 +181,14 @@ public struct SSHRemoteTransport: RemoteFileTransport {
         guard status == 0 else {
             throw mapSSHError(mount: mount, status: status, stderr: stderr)
         }
-        return Self.parseSnapshotOutput(stdout)
+        return try Self.parseSnapshotOutputStrict(stdout, host: mount.host)
     }
 
     public static func parseSnapshotOutput(_ output: String) -> [RemoteFileEntry] {
+        (try? parseSnapshotOutputStrict(output, host: "remote")) ?? []
+    }
+
+    static func parseSnapshotOutputStrict(_ output: String, host: String) throws -> [RemoteFileEntry] {
         var entries: [RemoteFileEntry] = []
         let lines = output.components(separatedBy: "\n")
         var idx = 0
@@ -205,8 +209,23 @@ public struct SSHRemoteTransport: RemoteFileTransport {
                     idx += 1
                 }
                 let joinedB64 = b64Chunks.joined()
-                let decodedData = Data(base64Encoded: joinedB64) ?? Data()
-                let text = String(data: decodedData, encoding: .utf8) ?? ""
+                let decodedData: Data
+                if joinedB64.isEmpty {
+                    decodedData = Data()
+                } else if let decoded = Data(base64Encoded: joinedB64) {
+                    decodedData = decoded
+                } else {
+                    throw RemoteWorkspaceError.connectionFailed(
+                        host: host,
+                        details: "Malformed base64 payload for '\(relPath)'"
+                    )
+                }
+                guard let text = String(data: decodedData, encoding: .utf8) else {
+                    throw RemoteWorkspaceError.connectionFailed(
+                        host: host,
+                        details: "Remote file '\(relPath)' is not valid UTF-8"
+                    )
+                }
                 if !relPath.isEmpty {
                     entries.append(
                         RemoteFileEntry(
@@ -224,19 +243,20 @@ public struct SSHRemoteTransport: RemoteFileTransport {
     package static func makePushRemoteScript(targetFileExpr: String) -> String {
         """
         TARGET=\(targetFileExpr)
-        DIR=$(dirname "$TARGET")
-        mkdir -p "$DIR" || exit 45
+        DIR=$(dirname -- "$TARGET" 2>/dev/null || dirname "$TARGET")
+        mkdir -p -- "$DIR" || exit 45
         TMP="$TARGET.folio_tmp.$$"
-        if (base64 -d 2>/dev/null || base64 -D) > "$TMP"; then
+        if printf 'Zg==' | base64 -d >/dev/null 2>&1; then B64_DEC='base64 -d'; else B64_DEC='base64 -D'; fi
+        if $B64_DEC > "$TMP"; then
             :
         else
-            rm -f "$TMP"
+            rm -f -- "$TMP"
             exit 45
         fi
-        if mv -f "$TMP" "$TARGET"; then
+        if mv -f -- "$TMP" "$TARGET"; then
             :
         else
-            rm -f "$TMP"
+            rm -f -- "$TMP"
             exit 45
         fi
         MTIME=$(date -r "$TARGET" +%s 2>/dev/null || stat -c %Y "$TARGET" 2>/dev/null || stat -f %m "$TARGET" 2>/dev/null || date +%s)
@@ -281,7 +301,7 @@ public struct SSHRemoteTransport: RemoteFileTransport {
     public func deleteFile(relativePath: String, for mount: RemoteMountSpec) async throws {
         let targetFileExpr = Self.shellEscapePath(Self.remoteTargetPath(relativePath: relativePath, for: mount))
 
-        let remoteScript = "rm -f \(targetFileExpr)"
+        let remoteScript = "rm -f -- \(targetFileExpr)"
         let (_, stderr, status) = try await runSSHScript(for: mount, script: remoteScript)
         guard status == 0 else {
             throw mapSSHError(mount: mount, status: status, stderr: stderr)
@@ -315,7 +335,13 @@ public struct SSHRemoteTransport: RemoteFileTransport {
         let sshArgs: [String]
         let inputData: Data
         if let stdinData {
-            sshArgs = baseSSHArguments(for: mount) + ["sh -c \(Self.shellQuote(script))"]
+            // Single-line, quote-escape-free wrapper so non-POSIX remote login shells (`csh`, `tcsh`, `fish`)
+            // invoke `sh` cleanly while leaving stdin attached to `stdinData`.
+            let scriptB64 = Data(script.utf8).base64EncodedString()
+            sshArgs =
+                baseSSHArguments(for: mount) + [
+                    "sh -c 'eval \"$(printf %s \(scriptB64) | base64 -d 2>/dev/null || printf %s \(scriptB64) | base64 -D)\"'"
+                ]
             inputData = stdinData
         } else {
             sshArgs = baseSSHArguments(for: mount) + ["sh", "-s"]

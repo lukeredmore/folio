@@ -51,6 +51,7 @@ extension EditorWorkspaceViewModel {
     }
 
     static let maxPersistedUndoEntriesPerFile = UndoTimelineStore.maxPersistedEntriesPerFile
+    static let maxInMemoryUndoEntriesPerFile = 2_048
 
     func persistUndoTimelines() {
         guard !isRestoringState else { return }
@@ -162,6 +163,9 @@ extension EditorWorkspaceViewModel {
                 summary: summary
             )
             timeline.undoStack.append(entry)
+            if timeline.undoStack.count > Self.maxInMemoryUndoEntriesPerFile {
+                timeline.undoStack.removeFirst(timeline.undoStack.count - Self.maxInMemoryUndoEntriesPerFile)
+            }
             timeline.redoStack.removeAll()
             canCoalesceLiveTyping = (origin == .userTyping && isSingleCharAlphanumeric)
         }

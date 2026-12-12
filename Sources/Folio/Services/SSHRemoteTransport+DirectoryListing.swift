@@ -90,7 +90,11 @@ extension SSHRemoteTransport {
             if find . -maxdepth 0 -quit 2>/dev/null; then QUIT=-quit; else QUIT=; fi
             probe_dir() {
                 FOUND=0
-                if [ -d "$1" ] && [ -n "$(find -H "$1" \(Self.probeFindArguments(fileExtensions: fileExtensions, excludedPaths: excludedPaths)) $QUIT 2>/dev/null | head -n 1)" ]; then
+                case "$1" in
+                    -*) PROBE_PATH="./$1" ;;
+                    *) PROBE_PATH="$1" ;;
+                esac
+                if [ -d "$PROBE_PATH" ] && [ -n "$(find -H "$PROBE_PATH" \(Self.probeFindArguments(fileExtensions: fileExtensions, excludedPaths: excludedPaths)) $QUIT 2>/dev/null | head -n 1)" ]; then
                     FOUND=1
                 fi
                 printf "===FOLIO_PROBE===\\t%s\\t%s\\n" "$1" "$FOUND"

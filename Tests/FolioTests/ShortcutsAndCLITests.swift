@@ -143,6 +143,21 @@ final class ShortcutsAndCLITests: XCTestCase {
         XCTAssertEqual(proc.terminationStatus, 0)
         let output = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
         XCTAssertTrue(output.contains("Usage: folio"))
+
+        // Outdated installed launcher containing the legacy marker must be refreshed automatically on launch.
+        try "#!/usr/bin/env bash\n# wait_for_sentinel stale\nexit 0\n".write(
+            toFile: expectedScriptPath,
+            atomically: true,
+            encoding: .utf8
+        )
+        _ = FolioCLIManager.shared.setupCLIOnFirstLaunchIfNeeded(
+            candidateBinDirs: [tempBinDir],
+            appBundleURL: URL(fileURLWithPath: "/Applications/Folio.app"),
+            userDefaults: defaults,
+            identity: FolioAppIdentity(bundleIdentifier: FolioAppIdentity.releaseBundleIdentifier)
+        )
+        let refreshed = try String(contentsOfFile: expectedScriptPath, encoding: .utf8)
+        XCTAssertTrue(refreshed.contains("percent_decode_path"), "Auto-update launch should refresh stale installed folio script")
     }
 
     func testExtractCommandLinePathsAndOpenFromCLI() throws {

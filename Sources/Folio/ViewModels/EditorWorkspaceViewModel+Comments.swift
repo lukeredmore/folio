@@ -101,7 +101,11 @@ extension EditorWorkspaceViewModel {
         if selectionComments.isEmpty {
             for candidateURL in SelectionComment.candidateCompanionURLs(for: fileURL) {
                 if fm.fileExists(atPath: candidateURL.path) {
-                    try? fm.removeItem(at: candidateURL)
+                    if remoteWorkspaceManager.isRemoteURL(candidateURL) {
+                        enqueueRemoteDelete(at: candidateURL)
+                    } else {
+                        try? fm.removeItem(at: candidateURL)
+                    }
                 }
             }
             return

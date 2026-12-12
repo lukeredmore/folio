@@ -69,7 +69,7 @@ public final class DocumentSyncController {
     @ObservationIgnored var recentSelfWrites = SelfWriteHistory()
     @ObservationIgnored var pendingAutoSaveWorkItem: DispatchWorkItem?
     @ObservationIgnored var perfCounters = WorkspacePerfCounters()
-    @ObservationIgnored var pendingRemoteUploads: [URL: String] = [:]
+    @ObservationIgnored var pendingRemoteUploads: [URL: String?] = [:]
     @ObservationIgnored var remoteUploadsInFlight: Set<URL> = []
 
     private struct CleanupHandles {

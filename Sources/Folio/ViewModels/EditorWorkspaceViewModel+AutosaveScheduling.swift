@@ -79,13 +79,26 @@ extension EditorWorkspaceViewModel {
     /// finishes only the newest queued content is uploaded, so uploads never overlap or arrive
     /// out of order.
     func enqueueRemoteUpload(_ content: String, to url: URL) {
+        enqueueRemoteAction(.some(content), for: url)
+    }
+
+    func enqueueRemoteDelete(at url: URL) {
+        try? FileManager.default.removeItem(at: url)
+        enqueueRemoteAction(nil, for: url)
+    }
+
+    private func enqueueRemoteAction(_ content: String?, for url: URL) {
         let key = url.standardizedFileURL
-        pendingRemoteUploads[key] = content
+        pendingRemoteUploads.updateValue(content, forKey: key)
         guard !remoteUploadsInFlight.contains(key) else { return }
         remoteUploadsInFlight.insert(key)
         Task { @MainActor in
-            while let next = self.pendingRemoteUploads.removeValue(forKey: key) {
-                await self.remoteWorkspaceManager.saveRemoteFile(at: url, content: next)
+            while let action = self.pendingRemoteUploads.removeValue(forKey: key) {
+                if let next = action {
+                    await self.remoteWorkspaceManager.saveRemoteFile(at: url, content: next)
+                } else {
+                    try? await self.remoteWorkspaceManager.deleteRemoteFile(at: url)
+                }
             }
             self.remoteUploadsInFlight.remove(key)
         }
@@ -187,10 +200,12 @@ extension EditorWorkspaceViewModel {
         if let fileURL = currentFileURL {
             setSessionValue(fileURL.path, forKey: Self.currentFilePathDefaultsKey)
             setSessionValue(isDirty ? markdownText : nil, forKey: Self.unsavedBufferTextDefaultsKey)
+            setSessionValue(isDirty ? lastSavedDiskContent : nil, forKey: Self.unsavedBufferBaseTextDefaultsKey)
         } else {
             setSessionValue(nil, forKey: Self.currentFilePathDefaultsKey)
             setSessionValue(nil, forKey: Self.currentFileBookmarkDefaultsKey)
             setSessionValue(markdownText, forKey: Self.unsavedBufferTextDefaultsKey)
+            setSessionValue(nil, forKey: Self.unsavedBufferBaseTextDefaultsKey)
         }
     }
 }

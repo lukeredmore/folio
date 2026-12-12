@@ -8,8 +8,6 @@ public struct ReleaseManifest: Codable, Equatable, Sendable {
     public let publishedAt: String
     public let dmgURL: String
     public let dmgSHA256: String
-    public let zedDmgURL: String?
-    public let zedDmgSHA256: String?
     public let notes: String?
 
     enum CodingKeys: String, CodingKey {
@@ -20,8 +18,6 @@ public struct ReleaseManifest: Codable, Equatable, Sendable {
         case publishedAt = "published_at"
         case dmgURL = "dmg_url"
         case dmgSHA256 = "dmg_sha256"
-        case zedDmgURL = "zed_dmg_url"
-        case zedDmgSHA256 = "zed_dmg_sha256"
         case notes
     }
 
@@ -33,8 +29,6 @@ public struct ReleaseManifest: Codable, Equatable, Sendable {
         publishedAt: String,
         dmgURL: String,
         dmgSHA256: String,
-        zedDmgURL: String? = nil,
-        zedDmgSHA256: String? = nil,
         notes: String? = nil
     ) {
         self.version = version
@@ -44,8 +38,6 @@ public struct ReleaseManifest: Codable, Equatable, Sendable {
         self.publishedAt = publishedAt
         self.dmgURL = dmgURL
         self.dmgSHA256 = dmgSHA256
-        self.zedDmgURL = zedDmgURL
-        self.zedDmgSHA256 = zedDmgSHA256
         self.notes = notes
     }
 
@@ -68,9 +60,10 @@ public struct ReleaseManifest: Codable, Equatable, Sendable {
         let release = try JSONDecoder().decode(GitHubRelease.self, from: data)
         let body = release.body ?? ""
 
-        // 1. If the release body embeds `<!-- folio-release: {...} -->`, decode it directly
+        // 1. If the release body embeds `<!-- folio-release: {...} -->`, decode it directly.
+        // Search backwards for `-->` so `-->` inside a commit message (`notes`) never truncates JSON.
         if let markerRange = body.range(of: "<!-- folio-release:"),
-            let endRange = body.range(of: "-->", range: markerRange.upperBound..<body.endIndex)
+            let endRange = body.range(of: "-->", options: .backwards, range: markerRange.upperBound..<body.endIndex)
         {
             let jsonSubstring = body[markerRange.upperBound..<endRange.lowerBound]
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -92,12 +85,6 @@ public struct ReleaseManifest: Codable, Equatable, Sendable {
         var sha256 = ""
         if let digest = dmgAsset?.digest, digest.lowercased().hasPrefix("sha256:") {
             sha256 = String(digest.dropFirst("sha256:".count))
-        }
-
-        let zedAsset = release.assets.first(where: { $0.name == "Folio-Zed.dmg" })
-        var zedSHA256: String?
-        if let digest = zedAsset?.digest, digest.lowercased().hasPrefix("sha256:") {
-            zedSHA256 = String(digest.dropFirst("sha256:".count))
         }
 
         let title = release.name ?? release.tag_name
@@ -124,8 +111,6 @@ public struct ReleaseManifest: Codable, Equatable, Sendable {
             publishedAt: release.published_at ?? "",
             dmgURL: dmgURL,
             dmgSHA256: sha256,
-            zedDmgURL: zedAsset?.browser_download_url,
-            zedDmgSHA256: zedSHA256,
             notes: body.isEmpty ? nil : body
         )
     }

@@ -107,7 +107,13 @@ extension EditorWorkspaceViewModel {
         pendingAutoSaveWorkItem?.cancel()
         pendingAutoSaveWorkItem = nil
         if let url = currentFileURL {
-            writeDocument(to: url)
+            if activeConflict == nil {
+                if saveOrMergeCurrentFileToDisk(url: url) {
+                    saveCompanionCommentsToDisk(for: url)
+                }
+            } else {
+                showConflictResolverModal = true
+            }
         } else {
             saveDocumentAs()
         }

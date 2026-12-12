@@ -16,6 +16,7 @@ struct ProjectionCtx<'a> {
     line_active: Vec<bool>,
     focus_mode: bool,
     is_dark: bool,
+    render_diagrams: bool,
 }
 
 impl<'a> ProjectionCtx<'a> {
@@ -58,6 +59,7 @@ impl<'a> ProjectionCtx<'a> {
             line_active,
             focus_mode,
             is_dark,
+            render_diagrams: true,
         }
     }
 
@@ -112,6 +114,43 @@ pub fn analyze_markdown_document_with_options(
     pretty_mode: bool,
     is_dark: bool,
 ) -> MarkdownAnalysis {
+    analyze_markdown_document_impl(
+        text,
+        cursor_byte_offset,
+        source_code_mode,
+        focus_mode,
+        pretty_mode,
+        is_dark,
+        true,
+    )
+}
+
+pub fn analyze_markdown_document_for_decorations(
+    text: &str,
+    cursor_byte_offset: usize,
+    pretty_mode: bool,
+    is_dark: bool,
+) -> MarkdownAnalysis {
+    analyze_markdown_document_impl(
+        text,
+        cursor_byte_offset,
+        false,
+        false,
+        pretty_mode,
+        is_dark,
+        false,
+    )
+}
+
+fn analyze_markdown_document_impl(
+    text: &str,
+    cursor_byte_offset: usize,
+    source_code_mode: bool,
+    focus_mode: bool,
+    pretty_mode: bool,
+    is_dark: bool,
+    render_diagrams: bool,
+) -> MarkdownAnalysis {
     if text.is_empty() {
         return MarkdownAnalysis::default();
     }
@@ -133,7 +172,7 @@ pub fn analyze_markdown_document_with_options(
         return out;
     }
 
-    let ctx = ProjectionCtx::new(
+    let mut ctx = ProjectionCtx::new(
         text,
         &doc,
         cursor_byte_offset,
@@ -141,6 +180,7 @@ pub fn analyze_markdown_document_with_options(
         pretty_mode,
         is_dark,
     );
+    ctx.render_diagrams = render_diagrams;
 
     for block in &doc.blocks {
         if !block.in_webview_html_block {
@@ -397,7 +437,16 @@ fn project_fenced_code_block(
             });
         }
 
-        emit_rich_fenced_code_block(block, language, body_source, fence_active, ctx.is_dark, out);
+        if ctx.render_diagrams {
+            emit_rich_fenced_code_block(
+                block,
+                language,
+                body_source,
+                fence_active,
+                ctx.is_dark,
+                out,
+            );
+        }
     }
 }
 

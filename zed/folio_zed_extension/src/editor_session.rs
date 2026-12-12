@@ -5,9 +5,9 @@ use crate::math_canvas::{build_gpui_math_canvas, GpuiMathCanvasDescriptor};
 use crate::text_navigation::snap_char_boundary_left;
 use crate::theme_sync::ZedThemeOverrides;
 use folio_engine::markdown::{
-    analyze_markdown_document_with_options, compute_newline_continuation,
-    replace_code_fence_language, MarkdownBlockDecorationKind, NewlineAction, OutlineHeadingItem,
-    TaskCheckboxSpan,
+    analyze_markdown_document_for_decorations, analyze_markdown_document_with_options,
+    compute_newline_continuation, replace_code_fence_language, MarkdownBlockDecorationKind,
+    NewlineAction, OutlineHeadingItem, TaskCheckboxSpan,
 };
 use folio_engine::stats::DocumentStats;
 use std::ops::Range;
@@ -65,35 +65,70 @@ impl FolioZedModSession {
         buffer_text: &str,
         cursor_byte_range: Range<usize>,
     ) -> FolioZedRenderFrame {
+        self.evaluate_buffer_impl(buffer_text, cursor_byte_range, true)
+    }
+
+    /// Fast path for `FolioZedExtension` highlights/decorations that skips unused stats and Mermaid layout.
+    pub(crate) fn evaluate_buffer_for_extension(
+        &self,
+        buffer_text: &str,
+        cursor_byte_range: Range<usize>,
+    ) -> FolioZedRenderFrame {
+        self.evaluate_buffer_impl(buffer_text, cursor_byte_range, false)
+    }
+
+    fn evaluate_buffer_impl(
+        &self,
+        buffer_text: &str,
+        cursor_byte_range: Range<usize>,
+        include_stats_and_diagrams: bool,
+    ) -> FolioZedRenderFrame {
         let theme = ZedThemeOverrides::for_appearance(self.is_dark);
         let start = snap_char_boundary_left(buffer_text, cursor_byte_range.start);
         let end = snap_char_boundary_left(buffer_text, cursor_byte_range.end).max(start);
-        let stats = DocumentStats::compute_utf8(buffer_text, (start < end).then_some(start..end));
+        let stats = if include_stats_and_diagrams {
+            DocumentStats::compute_utf8(buffer_text, (start < end).then_some(start..end))
+        } else {
+            DocumentStats::default()
+        };
 
         if !self.enabled {
-            let raw_analysis =
-                folio_engine::markdown::analyze_markdown_document(buffer_text, start, true, false);
+            let outline = if include_stats_and_diagrams {
+                folio_engine::markdown::analyze_markdown_document(buffer_text, start, true, false)
+                    .headings
+            } else {
+                Vec::new()
+            };
             return FolioZedRenderFrame {
                 folds: Vec::new(),
                 block_decorations: Vec::new(),
                 display_math_canvases: Vec::new(),
                 inline_math_canvases: Vec::new(),
                 task_checkboxes: Vec::new(),
-                outline: raw_analysis.headings,
+                outline,
                 stats,
                 theme,
                 pretty_mode: self.pretty_mode,
             };
         }
 
-        let analysis = analyze_markdown_document_with_options(
-            buffer_text,
-            start,
-            false,
-            false,
-            self.pretty_mode,
-            theme.is_dark,
-        );
+        let analysis = if include_stats_and_diagrams {
+            analyze_markdown_document_with_options(
+                buffer_text,
+                start,
+                false,
+                false,
+                self.pretty_mode,
+                theme.is_dark,
+            )
+        } else {
+            analyze_markdown_document_for_decorations(
+                buffer_text,
+                start,
+                self.pretty_mode,
+                theme.is_dark,
+            )
+        };
         let folds = compute_zed_folds(&analysis.syntax_fold_spans, &analysis.block_decorations);
         let block_decorations =
             translate_block_decorations(&analysis.block_decorations, theme.is_dark);

@@ -293,4 +293,172 @@ final class ExternalSyncAndConflictTests: XCTestCase {
         }
         XCTAssertTrue(vm.externalUpdateHighlightRanges.isEmpty, "Conflict resolution highlight must also clear after timer expires")
     }
+
+    @MainActor
+    func testGitCheckoutRevertToEarlierSelfWriteIsDetectedAndNotClobbered() throws {
+        let dir = try makeTemporaryDirectory("folio-git-revert")
+        let fileURL = dir.appendingPathComponent("notes.md")
+        try "v1\n".write(to: fileURL, atomically: true, encoding: .utf8)
+
+        let vm = makeIsolatedViewModel()
+        vm.autoSaveEnabled = true
+        vm.autoSaveDelay = 0
+        vm.openFile(at: fileURL)
+
+        vm.handleEditorTextEdited("v2\n", selectedRange: NSRange(location: 3, length: 0))
+        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), "v2\n")
+
+        // Simulate `git checkout notes.md` reverting disk back to "v1\n" (which is in recentSelfWrites).
+        try "v1\n".write(to: fileURL, atomically: true, encoding: .utf8)
+        vm.checkForExternalFileChanges(for: fileURL)
+        XCTAssertEqual(vm.markdownText, "v1\n", "External revert to a prior saved version must not be ignored as a self-write echo")
+    }
+
+    @MainActor
+    func testManualSaveCancelGuardAndDirtySessionRelaunchPreservesBaseForThreeWayMerge() throws {
+        let dir = try makeTemporaryDirectory("folio-relaunch-merge")
+        let fileA = dir.appendingPathComponent("a.md")
+        let fileB = dir.appendingPathComponent("b.md")
+        let base = "Alpha\nMiddle\nOmega\n"
+        try base.write(to: fileA, atomically: true, encoding: .utf8)
+        try "Other\n".write(to: fileB, atomically: true, encoding: .utf8)
+
+        let defaults = isolatedDefaults()
+        let vm = makeIsolatedViewModel(defaults: defaults)
+        vm.openFile(at: fileA)
+        vm.autoSaveEnabled = false
+        vm.handleEditorTextEdited("Alpha local\nMiddle\nOmega\n", selectedRange: NSRange(location: 0, length: 0))
+        XCTAssertTrue(vm.isDirty)
+
+        vm.confirmUnsavedFileSwitch = { _ in .cancel }
+        vm.openFile(at: fileB)
+        XCTAssertEqual(vm.currentFileURL?.standardizedFileURL, fileA.standardizedFileURL)
+        XCTAssertEqual(vm.markdownText, "Alpha local\nMiddle\nOmega\n")
+
+        // Simulate external `git pull` modifying line 3 on disk while Folio is closed.
+        try "Alpha\nMiddle\nOmega remote\n".write(to: fileA, atomically: true, encoding: .utf8)
+
+        let restored = makeIsolatedViewModel(defaults: defaults)
+        XCTAssertEqual(restored.markdownText, "Alpha local\nMiddle\nOmega\n")
+        XCTAssertEqual(restored.lastSavedDiskContent, base)
+        restored.autoSaveEnabled = true
+        restored.autoSaveDelay = 0
+        restored.handleEditorTextEdited("Alpha local!\nMiddle\nOmega\n", selectedRange: NSRange(location: 0, length: 0))
+        XCTAssertEqual(restored.markdownText, "Alpha local!\nMiddle\nOmega remote\n")
+        XCTAssertEqual(try String(contentsOf: fileA, encoding: .utf8), "Alpha local!\nMiddle\nOmega remote\n")
+    }
+
+    func testCRLFThreeWayMergeAndInteractiveKeepBothNoExtraBlankLineAndStrictUTF8Snapshot() throws {
+        let crlfBase = "Line 1\r\nLine 2\r\nLine 3\r\n"
+        let lfLocal = "Line 1 local\nLine 2\nLine 3\n"
+        let crlfExternal = "Line 1\r\nLine 2\r\nLine 3 external\r\n"
+        let merged = ThreeWayDocumentMerger.merge(
+            base: crlfBase,
+            local: lfLocal,
+            external: crlfExternal,
+            fileURL: URL(fileURLWithPath: "/tmp/crlf.md")
+        )
+        if case .clean(let text, let wasAutoMerged) = merged {
+            XCTAssertTrue(wasAutoMerged)
+            XCTAssertEqual(text, "Line 1 local\nLine 2\nLine 3 external\n")
+        } else {
+            XCTFail("Expected clean 3-way merge across CRLF/LF")
+        }
+
+        let conflictRes = ThreeWayDocumentMerger.merge(
+            base: "Orig\n",
+            local: "A\n",
+            external: "B\n",
+            fileURL: URL(fileURLWithPath: "/tmp/conflict.md")
+        )
+        guard case .conflict(var conflict) = conflictRes, let hunkID = conflict.hunks.first?.id else {
+            return XCTFail("Expected conflict")
+        }
+        conflict.setResolution(.keepBoth, forHunkID: hunkID)
+        XCTAssertEqual(conflict.resolvedText(using: nil), "A\nB\n")
+
+        let latin1B64 = Data([0x43, 0x61, 0x66, 0xE9]).base64EncodedString()
+        let badStream = "===FOLIO_FILE===\tlegacy.tex\t1700000000\n\(latin1B64)\n===FOLIO_END===\n"
+        XCTAssertThrowsError(try SSHRemoteTransport.parseSnapshotOutputStrict(badStream, host: "cluster.edu"))
+
+        // CRLF diff ranges, cursor anchoring, and CRLF preservation when local uses CRLF:
+        let oldCRLF = "A\r\nMid\r\nZ\r\n"
+        let newCRLF = "AA\r\nMid\r\nZZ\r\n"
+        let crlfDiff = DocumentLineDiff.computeDiff(from: oldCRLF, to: newCRLF)
+        let nsNew = newCRLF as NSString
+        XCTAssertEqual(crlfDiff.changedCharacterRanges.map(nsNew.substring(with:)), ["AA\r\n", "ZZ\r\n"])
+        let anchored = DocumentLineDiff.adjustedSelection(
+            for: NSRange(location: 3, length: 3),
+            inOldText: oldCRLF,
+            toNewText: newCRLF
+        )
+        XCTAssertEqual(nsNew.substring(with: anchored), "Mid")
+
+        let crlfLocalMerged = ThreeWayDocumentMerger.merge(
+            base: crlfBase,
+            local: "Line 1 local\r\nLine 2\r\nLine 3\r\n",
+            external: crlfExternal,
+            fileURL: URL(fileURLWithPath: "/tmp/crlf2.md")
+        )
+        XCTAssertEqual(crlfLocalMerged, .clean(mergedText: "Line 1 local\r\nLine 2\r\nLine 3 external\r\n", wasAutoMerged: true))
+    }
+
+    @MainActor
+    func testNonUTF8DiskGuardAndWindowCloseVsTerminationUnsavedLifecycle() throws {
+        let dir = try makeTemporaryDirectory("folio-window-close")
+        let binURL = dir.appendingPathComponent("binary.md")
+        try "hello\n".write(to: binURL, atomically: true, encoding: .utf8)
+
+        let defaults = isolatedDefaults()
+        let registry = DocumentWindowRegistry(userDefaults: defaults)
+        let vm = registry.makeViewModel(for: DocumentWindowValue(initialFileURL: binURL))
+        vm.autoSaveEnabled = true
+        vm.autoSaveDelay = 0
+
+        // External write places invalid UTF-8 bytes on disk; autosave must refuse to clobber them.
+        let rawNonUTF8 = Data([0xFF, 0xFE, 0x80, 0x00])
+        try rawNonUTF8.write(to: binURL, options: .atomic)
+        vm.handleEditorTextEdited("hello world\n", selectedRange: NSRange(location: 0, length: 0))
+        XCTAssertEqual(try Data(contentsOf: binURL), rawNonUTF8)
+        XCTAssertTrue(vm.isDirty)
+
+        // Window close (`windowShouldClose`) prompts and cancels, while termination does not prompt,
+        // and choosing `.save` 3-way merges external edits instead of overwriting them.
+        let mergeURL = dir.appendingPathComponent("manual.md")
+        try "Top\nMid\nBot\n".write(to: mergeURL, atomically: true, encoding: .utf8)
+        vm.autoSaveEnabled = false
+        vm.confirmUnsavedFileSwitch = { _ in .discard }
+        vm.openFile(at: mergeURL)
+        XCTAssertEqual(vm.currentFileURL?.standardizedFileURL, mergeURL.standardizedFileURL)
+        vm.handleEditorTextEdited("Top local\nMid\nBot\n", selectedRange: NSRange(location: 0, length: 0))
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: true
+        )
+        registry.attach(window, to: vm)
+
+        var promptCount = 0
+        vm.confirmUnsavedFileSwitch = { _ in
+            promptCount += 1
+            return .cancel
+        }
+        XCTAssertEqual(window.delegate?.windowShouldClose?(window), false)
+        XCTAssertEqual(promptCount, 1)
+
+        // Termination (`Cmd+Q`) must NOT invoke the interactive prompt.
+        vm.flushPendingAutoSaveForTermination()
+        XCTAssertEqual(promptCount, 1)
+
+        // External edit modifies line 3; choosing `.save` on window close must 3-way merge both edits.
+        try "Top\nMid\nBot external\n".write(to: mergeURL, atomically: true, encoding: .utf8)
+        vm.confirmUnsavedFileSwitch = { _ in
+            promptCount += 1
+            return .save
+        }
+        XCTAssertEqual(window.delegate?.windowShouldClose?(window), true)
+        XCTAssertEqual(try String(contentsOf: mergeURL, encoding: .utf8), "Top local\nMid\nBot external\n")
+    }
 }

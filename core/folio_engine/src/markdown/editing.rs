@@ -29,7 +29,8 @@ impl SpanEdit {
     }
 }
 
-fn snap_boundary_left(text: &str, offset: usize) -> usize {
+#[must_use]
+pub fn snap_boundary_left(text: &str, offset: usize) -> usize {
     let mut idx = offset.min(text.len());
     while idx > 0 && !text.is_char_boundary(idx) {
         idx -= 1;
@@ -37,7 +38,8 @@ fn snap_boundary_left(text: &str, offset: usize) -> usize {
     idx
 }
 
-fn snap_boundary_right(text: &str, offset: usize) -> usize {
+#[must_use]
+pub fn snap_boundary_right(text: &str, offset: usize) -> usize {
     let len = text.len();
     let mut idx = offset.min(len);
     while idx < len && !text.is_char_boundary(idx) {
@@ -56,7 +58,8 @@ fn snap_selection(text: &str, selection: Range<usize>) -> Range<usize> {
     start..end
 }
 
-fn word_span_at(text: &str, cursor: usize, delimiter: &str) -> Option<(usize, usize)> {
+#[must_use]
+pub fn word_span_at(text: &str, cursor: usize, delimiter: &str) -> Option<(usize, usize)> {
     let is_word = |ch: char| ch.is_alphanumeric() || (ch == '_' && delimiter != "_");
     let before = text[..cursor].chars().next_back();
     let after = text[cursor..].chars().next();
@@ -267,7 +270,7 @@ fn edit_heading_impl(
     let line_end = text[sel.start..]
         .find('\n')
         .map_or(text.len(), |rel| sel.start + rel);
-    let line = &text[line_start..line_end];
+    let line = text[line_start..line_end].trim_end_matches('\r');
     let (existing_level, old_prefix_len) = existing_heading_prefix(line);
 
     let target_level = if toggle_same_level && (1..=6).contains(&level) && existing_level == level {
@@ -323,7 +326,7 @@ pub fn edit_toggle_task_checkbox(text: &str, selection: Range<usize>) -> SpanEdi
     let line_end = text[sel.start..]
         .find('\n')
         .map_or(text.len(), |rel| sel.start + rel);
-    let line = &text[line_start..line_end];
+    let line = text[line_start..line_end].trim_end_matches('\r');
 
     let found = if let Some(idx) = line.find("[ ] ") {
         Some((idx, "[x]"))

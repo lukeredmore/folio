@@ -46,11 +46,16 @@ pub fn evaluate_markdown_keystroke(
     tail: usize,
     input: &KeystrokeInput<'_>,
 ) -> KeystrokeDecision {
-    let sel_start = snap_char_boundary_left(source, selection.start);
-    let sel_end = if selection.start == selection.end {
+    let (raw_start, raw_end) = if selection.start <= selection.end {
+        (selection.start, selection.end)
+    } else {
+        (selection.end, selection.start)
+    };
+    let sel_start = snap_char_boundary_left(source, raw_start);
+    let sel_end = if raw_start == raw_end {
         sel_start
     } else {
-        snap_char_boundary_right(source, selection.end).max(sel_start)
+        snap_char_boundary_right(source, raw_end).max(sel_start)
     };
     let cursor = snap_char_boundary_left(source, head);
     let tail = snap_char_boundary_left(source, tail);
@@ -96,7 +101,13 @@ fn handle_platform_shortcut(
             KeystrokeDecision::SelectRange(select_target(tail, line_start, input.shift))
         }
         "right" if !input.alt => {
-            let line_end = source[cursor..].find('\n').map_or(len, |rel| cursor + rel);
+            let raw_end = source[cursor..].find('\n').map_or(len, |rel| cursor + rel);
+            let line_end = if raw_end > cursor && source.as_bytes().get(raw_end - 1) == Some(&b'\r')
+            {
+                raw_end - 1
+            } else {
+                raw_end
+            };
             KeystrokeDecision::SelectRange(select_target(tail, line_end, input.shift))
         }
         "backspace" if !input.alt => {
@@ -294,19 +305,22 @@ fn handle_tab_key(source: &str, sel: Range<usize>, shift: bool) -> KeystrokeDeci
     let line_end = source[sel.end..]
         .find('\n')
         .map_or(len, |rel| sel.end + rel);
-    let line_slice = &source[line_start..line_end];
+    let line_slice = source[line_start..line_end].trim_end_matches('\r');
     if shift {
-        if line_slice.starts_with("  ") {
+        let strip_len = if line_slice.starts_with("  ") {
+            2
+        } else if line_slice.starts_with([' ', '\t']) {
+            1
+        } else {
+            0
+        };
+        if strip_len > 0 {
+            let new_start = sel.start.saturating_sub(strip_len).max(line_start);
+            let new_end = sel.end.saturating_sub(strip_len).max(new_start);
             KeystrokeDecision::SourceEdit {
-                edit_range: line_start..(line_start + 2),
+                edit_range: line_start..(line_start + strip_len),
                 replacement: String::new(),
-                post_selection: None,
-            }
-        } else if line_slice.starts_with('\t') {
-            KeystrokeDecision::SourceEdit {
-                edit_range: line_start..(line_start + 1),
-                replacement: String::new(),
-                post_selection: None,
+                post_selection: Some(new_start..new_end),
             }
         } else {
             KeystrokeDecision::HandledNoOp
@@ -317,19 +331,22 @@ fn handle_tab_key(source: &str, sel: Range<usize>, shift: bool) -> KeystrokeDeci
             || trimmed.starts_with("* ")
             || trimmed.starts_with("+ ")
             || trimmed.starts_with("> ")
-            || (trimmed.chars().take_while(char::is_ascii_digit).count() > 0
-                && trimmed
-                    .trim_start_matches(|c: char| c.is_ascii_digit())
-                    .starts_with(". "));
-        let target = if is_list_line {
-            line_start..line_start
+            || (trimmed.as_bytes().first().is_some_and(u8::is_ascii_digit) && {
+                let after_digits = trimmed.trim_start_matches(|c: char| c.is_ascii_digit());
+                after_digits.starts_with(". ") || after_digits.starts_with(") ")
+            });
+        if is_list_line {
+            KeystrokeDecision::SourceEdit {
+                edit_range: line_start..line_start,
+                replacement: "  ".to_string(),
+                post_selection: Some((sel.start + 2)..(sel.end + 2)),
+            }
         } else {
-            sel
-        };
-        KeystrokeDecision::SourceEdit {
-            edit_range: target,
-            replacement: "  ".to_string(),
-            post_selection: None,
+            KeystrokeDecision::SourceEdit {
+                edit_range: sel.clone(),
+                replacement: "  ".to_string(),
+                post_selection: Some((sel.start + 2)..(sel.start + 2)),
+            }
         }
     }
 }

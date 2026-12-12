@@ -747,3 +747,26 @@ fn test_ffi_malformed_invalid_utf8_inputs_do_not_panic_or_leak() {
         ot_engine_free_bibtex(ot_engine_parse_bibtex(bad_ptr));
     }
 }
+
+#[test]
+fn test_newline_emoji_bullets_crlf_tasks_and_mid_surrogate_stats() {
+    use folio_engine::markdown::{
+        apply_newline_at_cursor, edit_toggle_task_checkbox, replace_code_fence_language,
+    };
+
+    for bullet in ["- 😀", "- 🦀", "- a😀", "- [😀", "- éé"] {
+        let (out, cursor) = apply_newline_at_cursor(bullet, bullet.len());
+        assert_eq!(out, format!("{bullet}\n- "));
+        assert_eq!(cursor, out.len());
+    }
+
+    let crlf_task = "- [ ]\r\nnext";
+    let (toggled, _) = edit_toggle_task_checkbox(crlf_task, 2..2).apply(crlf_task);
+    assert_eq!(toggled, "- [x]\r\nnext");
+
+    assert_eq!(replace_code_fence_language("😀```rs\n", 1, "py"), None);
+
+    let stats = DocumentStats::compute("😀 hello", Some((1, 4)));
+    assert_eq!(stats.selected_characters, 4);
+    assert!(stats.selected_words >= 1);
+}

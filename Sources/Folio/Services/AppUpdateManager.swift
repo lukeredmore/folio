@@ -212,8 +212,11 @@ public final class AppUpdateManager: ObservableObject {
             status = .error("Dev builds do not install updates.")
             return
         }
-        guard let dmgURL = URL(string: manifest.dmgURL) else {
-            status = .error("Invalid DMG download URL: \(manifest.dmgURL)")
+        guard let dmgURL = URL(string: manifest.dmgURL),
+            dmgURL.scheme?.lowercased() == "https",
+            dmgURL.host != nil
+        else {
+            status = .error("Invalid or non-HTTPS DMG download URL: \(manifest.dmgURL)")
             return
         }
         status = .downloading(manifest)
@@ -244,7 +247,11 @@ public final class AppUpdateManager: ObservableObject {
             }
             try FileManager.default.moveItem(at: tempFileURL, to: downloadedDMG)
 
-            guard try Self.verifySHA256(fileURL: downloadedDMG, expectedHex: manifest.dmgSHA256) else {
+            let expectedSHA256 = manifest.dmgSHA256
+            let digestValid = try await Task.detached(priority: .userInitiated) {
+                try Self.verifySHA256(fileURL: downloadedDMG, expectedHex: expectedSHA256)
+            }.value
+            guard digestValid else {
                 status = .error("Downloaded DMG failed SHA-256 integrity verification.")
                 return
             }

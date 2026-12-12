@@ -83,6 +83,7 @@ extension EditorWorkspaceViewModel {
         currentFilePathDefaultsKey,
         currentFileBookmarkDefaultsKey,
         unsavedBufferTextDefaultsKey,
+        unsavedBufferBaseTextDefaultsKey,
         unsavedBufferIsDirtyDefaultsKey,
         hasSavedDocumentSessionDefaultsKey,
         selectedCursorLocationDefaultsKey,
@@ -106,7 +107,7 @@ extension EditorWorkspaceViewModel {
 
     /// Saves pending edits and deletes this window's session keys after the user closes the window.
     func closeDocumentWindowSession(isTerminating: Bool) {
-        flushPendingAutoSaveBeforeSwitchingFile()
+        flushPendingAutoSaveBeforeSwitchingFile(allowInteractivePrompt: false)
         if hasUnpersistedUndoChanges { persistUndoTimelines() }
         guard !isTerminating else { return }
         discardUntouchedNewFile()
@@ -120,7 +121,7 @@ extension EditorWorkspaceViewModel {
 
     /// Flushes debounced edits and cleans up untouched template files during app termination while preserving session keys.
     func flushPendingAutoSaveForTermination() {
-        flushPendingAutoSaveBeforeSwitchingFile()
+        flushPendingAutoSaveBeforeSwitchingFile(allowInteractivePrompt: false)
         if hasUnpersistedUndoChanges { persistUndoTimelines() }
         discardUntouchedNewFile()
     }

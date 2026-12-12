@@ -43,6 +43,7 @@ extension EditorWorkspaceViewModel {
         var watchedDirectoryCandidates: [(depth: Int, url: URL)] = []
 
         for folderURL in sidebarLocalFolderURLs {
+            var visitedDirs: Set<String> = []
             let children = scanDirectory(
                 at: folderURL,
                 relativePath: "",
@@ -50,6 +51,7 @@ extension EditorWorkspaceViewModel {
                     remoteMountID: nil,
                     filter: localSidebarFilters[folderURL.standardizedFileURL.path] ?? SidebarRootFilter()
                 ),
+                visitedCanonicalDirectories: &visitedDirs,
                 flatAccumulator: &flatList,
                 watchedDirectoryCandidates: &watchedDirectoryCandidates
             )
@@ -170,6 +172,7 @@ extension EditorWorkspaceViewModel {
         at url: URL,
         relativePath: String,
         scope: SidebarScanScope,
+        visitedCanonicalDirectories: inout Set<String>,
         flatAccumulator: inout [WorkspaceFileNode],
         watchedDirectoryCandidates: inout [(depth: Int, url: URL)]
     ) -> [WorkspaceFileNode] {
@@ -177,6 +180,8 @@ extension EditorWorkspaceViewModel {
         if remoteMountID == nil {
             let depth = relativePath.isEmpty ? 0 : relativePath.split(separator: "/").count
             guard depth < 4 else { return [] }
+            let canonicalPath = url.resolvingSymlinksInPath().standardizedFileURL.path
+            guard visitedCanonicalDirectories.insert(canonicalPath).inserted else { return [] }
             watchedDirectoryCandidates.append((depth: depth, url: url))
         }
         let fm = FileManager.default
@@ -218,6 +223,7 @@ extension EditorWorkspaceViewModel {
                         at: itemURL,
                         relativePath: itemRelativePath,
                         scope: scope,
+                        visitedCanonicalDirectories: &visitedCanonicalDirectories,
                         flatAccumulator: &flatAccumulator,
                         watchedDirectoryCandidates: &watchedDirectoryCandidates
                     )
@@ -281,10 +287,12 @@ extension EditorWorkspaceViewModel {
         guard remoteWorkspaceManager.isRemoteDirectoryLoaded(at: url) else {
             return remoteWorkspaceManager.remoteDirectoryHasDocuments(at: url) == false ? nil : placeholder
         }
+        var remoteVisited: Set<String> = []
         let children = scanDirectory(
             at: url,
             relativePath: relativePath,
             scope: scope,
+            visitedCanonicalDirectories: &remoteVisited,
             flatAccumulator: &flatAccumulator,
             watchedDirectoryCandidates: &watchedDirectoryCandidates
         )

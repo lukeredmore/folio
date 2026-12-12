@@ -4,7 +4,9 @@ on:
   push:
     branches:
       - main
-  pull_request_target:
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -15,18 +17,15 @@ cache-mode: write
 
 concurrency:
   group: release-macos-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
     name: Run Workspace Tests & Hygiene Checks
-    if: github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: macos-26
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
 
       - name: Select Xcode 26+ & configure Bazel CI profile
         run: |
@@ -94,7 +93,6 @@ jobs:
 
   build-folio-dmg:
     name: Build & Package Folio.dmg
-    if: github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: macos-26
     outputs:
       version: ${{ steps.meta.outputs.version }}
@@ -108,7 +106,6 @@ jobs:
       - name: Checkout repository (full history for commit count build number)
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
 
       - name: Restore Bazel repository cache
@@ -179,7 +176,7 @@ jobs:
 
       - name: Import Apple signing certificate (if configured in Secrets)
         id: codesign
-        if: steps.dmg_cache.outputs.cache-hit != 'true' && steps.reuse_release.outputs.reused != 'true'
+        if: github.event_name != 'pull_request' && steps.dmg_cache.outputs.cache-hit != 'true' && steps.reuse_release.outputs.reused != 'true'
         env:
           APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -234,7 +231,7 @@ jobs:
           printf '%s\n' "$FOLIO_APP_GRAPH_HASH" > .folio_dmg_graph_hash
 
       - name: Notarize and staple Folio.dmg (if configured in Secrets)
-        if: steps.dmg_cache.outputs.cache-hit != 'true' && steps.reuse_release.outputs.reused != 'true'
+        if: github.event_name != 'pull_request' && steps.dmg_cache.outputs.cache-hit != 'true' && steps.reuse_release.outputs.reused != 'true'
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
@@ -328,7 +325,6 @@ jobs:
 
   build-zed-extension:
     name: Build & Package Folio Zed Extension (wasm32-wasip2)
-    if: github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: macos-26
     outputs:
       extension_version: ${{ steps.meta.outputs.extension_version }}
@@ -337,7 +333,6 @@ jobs:
       - name: Checkout repository (full history for commit count build number)
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
 
       - name: Configure Bazel CI profile
@@ -425,6 +420,8 @@ jobs:
           EXT_SHA256: ${{ needs.build-zed-extension.outputs.extension_sha256 }}
           COMMIT_MSG: ${{ needs.build-folio-dmg.outputs.commit_msg }}
         run: |
+          VERSIONED_DMG="Folio-${BUILD_NUM}.dmg"
+          cp -f Folio.dmg "$VERSIONED_DMG"
           PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           METADATA_JSON=$(python3 -c 'import json, sys; print(json.dumps({
               "version": sys.argv[1],
@@ -432,14 +429,14 @@ jobs:
               "commit_sha": sys.argv[3],
               "engine_version": sys.argv[4],
               "published_at": sys.argv[5],
-              "dmg_url": f"https://github.com/{sys.argv[6]}/releases/latest/download/Folio.dmg",
+              "dmg_url": f"https://github.com/{sys.argv[6]}/releases/download/latest/Folio-{sys.argv[2]}.dmg",
               "dmg_sha256": sys.argv[7],
               "folio_graph_hash": sys.argv[8],
               "extension_version": sys.argv[9],
               "extension_url": f"https://github.com/{sys.argv[6]}/releases/latest/download/folio-markdown-outline.tar.gz",
               "extension_sha256": sys.argv[10],
               "notes": sys.argv[11],
-          }))' "$VERSION" "$BUILD_NUM" "$SHA" "$ENGINE_VER" "$PUBLISHED_AT" "${{ github.repository }}" "$DMG_SHA256" "$FOLIO_GRAPH_HASH" "$EXT_VERSION" "$EXT_SHA256" "$COMMIT_MSG")
+          }).replace("-->", "--\\u003e"))' "$VERSION" "$BUILD_NUM" "$SHA" "$ENGINE_VER" "$PUBLISHED_AT" "${{ github.repository }}" "$DMG_SHA256" "$FOLIO_GRAPH_HASH" "$EXT_VERSION" "$EXT_SHA256" "$COMMIT_MSG")
 
           TAG="latest"
           TITLE="Folio v${VERSION} (Build #${BUILD_NUM} — ${SHA})"
@@ -456,14 +453,32 @@ jobs:
             "" \
             "<!-- folio-release: ${METADATA_JSON} -->")"
 
-          # Delete previous 'latest' tag/release so the tag points to the newest commit and stays marked as Latest
-          gh release delete "$TAG" --cleanup-tag --yes 2>/dev/null || true
-          git push origin ":refs/tags/$TAG" 2>/dev/null || true
-
-          gh release create "$TAG" \
-            Folio.dmg \
-            folio-markdown-outline.tar.gz \
-            --target "${{ github.sha }}" \
-            --title "$TITLE" \
-            --notes "$NOTES" \
-            --latest
+          # Upload immutable build-numbered DMG before updating release notes so auto-updates never hit a 404 or SHA-256 mismatch.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "$VERSIONED_DMG" \
+              Folio.dmg \
+              folio-markdown-outline.tar.gz \
+              --clobber
+            git tag -f "$TAG" "${{ github.sha }}"
+            git push -f origin "refs/tags/$TAG"
+            gh release edit "$TAG" \
+              --target "${{ github.sha }}" \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --latest
+            for old_asset in $(gh release view "$TAG" --json assets --jq '.assets[].name' | grep -E '^Folio-[0-9]+\.dmg$' || true); do
+              if [ "$old_asset" != "$VERSIONED_DMG" ]; then
+                gh release delete-asset "$TAG" "$old_asset" --yes || true
+              fi
+            done
+          else
+            gh release create "$TAG" \
+              "$VERSIONED_DMG" \
+              Folio.dmg \
+              folio-markdown-outline.tar.gz \
+              --target "${{ github.sha }}" \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --latest
+          fi
