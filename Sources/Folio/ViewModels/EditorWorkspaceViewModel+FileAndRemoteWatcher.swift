@@ -199,15 +199,11 @@ extension EditorWorkspaceViewModel {
     }
 
     public func clearRecentFiles() {
-        recentFileURLs.removeAll()
+        preferences.clearRecentFiles()
     }
 
     func addRecentFile(_ url: URL) {
-        recentFileURLs.removeAll(where: { $0.standardizedFileURL == url.standardizedFileURL })
-        recentFileURLs.insert(url, at: 0)
-        if recentFileURLs.count > 15 {
-            recentFileURLs = Array(recentFileURLs.prefix(15))
-        }
+        preferences.addRecentFile(url)
     }
 
     // MARK: - POSIX DispatchSource File & Workspace Folder Watcher

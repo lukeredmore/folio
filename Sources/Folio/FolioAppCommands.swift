@@ -18,7 +18,7 @@ struct FolioCommands: Commands {
 }
 
 struct FolioAppCommands: Commands {
-    @ObservedObject var viewModel: EditorWorkspaceViewModel
+    @Bindable var viewModel: EditorWorkspaceViewModel
     @ObservedObject var updateManager: AppUpdateManager
 
     var body: some Commands {

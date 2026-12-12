@@ -3,22 +3,66 @@ import Combine
 @_exported import FolioEditor
 @_exported import FolioModels
 import Foundation
-import os
+import Observation
 import SwiftUI
 
+/// Facade coordinating one document window/tab's three `@Observable` domain controllers:
+/// - `preferences` (`EditorPreferencesStore`): shared app-wide across all open windows/tabs.
+/// - `document` (`DocumentSyncController`): per-tab buffer, autosave, undo, external sync/conflict, and comments.
+/// - `sidebar` (`WorkspaceSidebarController`): per-window sidebar folders, file tree, search, Quick Open, and modals.
+///
+/// Retains `ObservableObject` conformance with an explicit `objectWillChange` publisher so
+/// menu-bar `@FocusedObject` routing and deterministic `EditorHarness` invalidation counters
+/// observe mutations cleanly without 80 separate Combine `@Published` wrappers.
 @MainActor
+@Observable
 public final class EditorWorkspaceViewModel: ObservableObject, HybridMarkdownWorkspaceDelegate {
 
-    // MARK: - Document & Editor State
-    @Published public var markdownText: String {
-        didSet {
+    // MARK: - Domain Controllers
+
+    public let preferences: EditorPreferencesStore
+    public let document: DocumentSyncController
+    public let sidebar: WorkspaceSidebarController
+
+    // MARK: - Core Dependencies & Window Identity
+
+    @ObservationIgnored public let remoteWorkspaceManager: RemoteWorkspaceManager
+    @ObservationIgnored public let userDefaults: UserDefaults
+    @ObservationIgnored public let documentWindow: DocumentWindowContext?
+    @ObservationIgnored weak var windowRegistry: DocumentWindowRegistry?
+    @ObservationIgnored public weak var hostWindow: NSWindow?
+    @ObservationIgnored public weak var activeTextView: HybridMarkdownTextView?
+    @ObservationIgnored let workspaceFileWatcher: POSIXWorkspaceFileWatcher
+    @ObservationIgnored var cancellables: Set<AnyCancellable> = []
+    @ObservationIgnored var isRestoringState: Bool = true
+
+    func emitWillChangeIfLive() {
+        if !isRestoringState {
+            objectWillChange.send()
+        }
+    }
+
+    // MARK: - Document & Editor State (`DocumentSyncController`)
+
+    public var markdownText: String {
+        get { document.markdownText }
+        set {
+            let oldValue = document.markdownText
+            guard oldValue != newValue else {
+                if !isRestoringState && !isApplyingInternalStateChange {
+                    persistDocumentSessionState()
+                }
+                return
+            }
+            emitWillChangeIfLive()
+            document.markdownText = newValue
             guard !isRestoringState else { return }
-            if !isApplyingInternalStateChange && markdownText != oldValue {
+            if !isApplyingInternalStateChange {
                 clearExternalUpdateHighlights()
                 let allowCoalesce = isLiveKeystrokeInProgress && canCoalesceLiveTyping
                 recordUndoStep(
                     from: oldValue,
-                    to: markdownText,
+                    to: newValue,
                     previousSelection: currentSelectedRange,
                     newSelection: currentSelectedRange,
                     origin: pendingEditOrigin,
@@ -27,11 +71,11 @@ public final class EditorWorkspaceViewModel: ObservableObject, HybridMarkdownWor
                 )
                 pendingEditOrigin = .userTyping
                 pendingEditSummary = nil
-                reconcileSelectionComments(from: oldValue, to: markdownText)
-                updateStatsWithoutRedundantPublish(for: markdownText, selectedRange: currentSelectedRange)
+                reconcileSelectionComments(from: oldValue, to: newValue)
+                updateStatsWithoutRedundantPublish(for: newValue, selectedRange: currentSelectedRange)
                 if activeTextView == nil {
                     let analysis = MarkdownLiveStyler.applyStyles(
-                        to: NSTextStorage(string: markdownText),
+                        to: NSTextStorage(string: newValue),
                         theme: theme,
                         typography: typography,
                         sourceCodeMode: sourceCodeMode,
@@ -40,472 +84,767 @@ public final class EditorWorkspaceViewModel: ObservableObject, HybridMarkdownWor
                         baseDirectoryURL: currentFileURL?.deletingLastPathComponent() ?? workspaceFolderURL,
                         fileURL: currentFileURL
                     )
-                    headings = analysis.headings
+                    document.headings = analysis.headings
                 }
                 scheduleAutoSave()
-            } else if !isApplyingInternalStateChange {
-                persistDocumentSessionState()
+            } else {
+                // `isApplyingInternalStateChange` suppresses duplicate undo/restyle side effects
+                // when `handleEditorTextEdited` or `applyProgrammaticBufferState` writes the buffer.
             }
         }
     }
-    @Published public var currentFileURL: URL? {
-        didSet {
+
+    public var currentFileURL: URL? {
+        get { document.currentFileURL }
+        set {
+            let oldValue = document.currentFileURL
+            if oldValue != newValue {
+                emitWillChangeIfLive()
+                document.currentFileURL = newValue
+            }
             guard !isRestoringState else { return }
             persistCurrentFileBookmark()
             persistDocumentSessionState()
             refreshUndoRedoAvailability()
             if oldValue?.resolvingSymlinksInPath().standardizedFileURL
-                != currentFileURL?.resolvingSymlinksInPath().standardizedFileURL
+                != newValue?.resolvingSymlinksInPath().standardizedFileURL
             {
-                windowRegistry?.viewModelDidChangeCurrentFile(self, to: currentFileURL)
+                windowRegistry?.viewModelDidChangeCurrentFile(self, to: newValue)
             }
         }
     }
-    @Published public var isDirty: Bool = false {
-        didSet {
-            guard !isRestoringState, isDirty != oldValue else { return }
+
+    public var isDirty: Bool {
+        get { document.isDirty }
+        set {
+            let oldValue = document.isDirty
+            guard oldValue != newValue else { return }
+            emitWillChangeIfLive()
+            document.isDirty = newValue
+            guard !isRestoringState else { return }
             if !isLiveKeystrokeInProgress || autoSaveDelay <= 0 {
                 persistDocumentSessionState()
             }
         }
     }
 
-    // MARK: - Autosave, Infinite Undo & External Update / Conflict State
-    @Published public var autoSaveEnabled: Bool = true
-    @Published public var lastAutoSavedAt: Date?
-    @Published public var lastSavedDiskContent: String = ""
-    /// File created by New File; deleted if the user leaves it without editing.
-    var untouchedNewFile: (url: URL, template: String)?
-    @Published public var canUndo: Bool = false
-    @Published public var canRedo: Bool = false
-    @Published public var externalUpdateNotice: ExternalUpdateNotice?
-    @Published public var externalUpdateHighlightRanges: [NSRange] = [] {
-        didSet {
-            if let tv = activeTextView, tv.externalUpdateHighlightRanges != externalUpdateHighlightRanges {
-                tv.externalUpdateHighlightRanges = externalUpdateHighlightRanges
+    public var autoSaveEnabled: Bool {
+        get { document.autoSaveEnabled }
+        set {
+            guard document.autoSaveEnabled != newValue else { return }
+            emitWillChangeIfLive()
+            document.autoSaveEnabled = newValue
+        }
+    }
+
+    public var lastAutoSavedAt: Date? {
+        get { document.lastAutoSavedAt }
+        set {
+            guard document.lastAutoSavedAt != newValue else { return }
+            emitWillChangeIfLive()
+            document.lastAutoSavedAt = newValue
+        }
+    }
+
+    public var lastSavedDiskContent: String {
+        get { document.lastSavedDiskContent }
+        set {
+            guard document.lastSavedDiskContent != newValue else { return }
+            document.lastSavedDiskContent = newValue
+        }
+    }
+
+    public var canUndo: Bool {
+        get { document.canUndo }
+        set {
+            guard document.canUndo != newValue else { return }
+            emitWillChangeIfLive()
+            document.canUndo = newValue
+        }
+    }
+
+    public var canRedo: Bool {
+        get { document.canRedo }
+        set {
+            guard document.canRedo != newValue else { return }
+            emitWillChangeIfLive()
+            document.canRedo = newValue
+        }
+    }
+
+    public var externalUpdateNotice: ExternalUpdateNotice? {
+        get { document.externalUpdateNotice }
+        set {
+            guard document.externalUpdateNotice != newValue else { return }
+            emitWillChangeIfLive()
+            document.externalUpdateNotice = newValue
+        }
+    }
+
+    public var externalUpdateHighlightRanges: [NSRange] {
+        get { document.externalUpdateHighlightRanges }
+        set {
+            if document.externalUpdateHighlightRanges != newValue {
+                emitWillChangeIfLive()
+                document.externalUpdateHighlightRanges = newValue
+            }
+            if let tv = activeTextView, tv.externalUpdateHighlightRanges != newValue {
+                tv.externalUpdateHighlightRanges = newValue
             }
         }
     }
-    public var externalHighlightDurationNanoseconds: UInt64 = 8_000_000_000
-    @Published public var showExternalUpdateDiffModal: Bool = false
-    @Published public var activeConflict: DocumentConflict?
-    @Published public var showConflictResolverModal: Bool = false
 
-    /// Undo history for every file, shared with the other document windows.
-    let undoTimelineStore: UndoTimelineStore
+    public var externalHighlightDurationNanoseconds: UInt64 {
+        get { document.externalHighlightDurationNanoseconds }
+        set { document.externalHighlightDurationNanoseconds = newValue }
+    }
+
+    public var showExternalUpdateDiffModal: Bool {
+        get { document.showExternalUpdateDiffModal }
+        set {
+            guard document.showExternalUpdateDiffModal != newValue else { return }
+            emitWillChangeIfLive()
+            document.showExternalUpdateDiffModal = newValue
+        }
+    }
+
+    public var activeConflict: DocumentConflict? {
+        get { document.activeConflict }
+        set {
+            guard document.activeConflict != newValue else { return }
+            emitWillChangeIfLive()
+            document.activeConflict = newValue
+        }
+    }
+
+    public var showConflictResolverModal: Bool {
+        get { document.showConflictResolverModal }
+        set {
+            guard document.showConflictResolverModal != newValue else { return }
+            emitWillChangeIfLive()
+            document.showConflictResolverModal = newValue
+        }
+    }
+
+    var undoTimelineStore: UndoTimelineStore { document.undoTimelineStore }
+
     var perFileUndoTimelines: [String: DocumentUndoTimeline] {
-        get { undoTimelineStore.timelines }
-        _modify { yield &undoTimelineStore.timelines }
-    }
-    var hasUnpersistedUndoChanges: Bool = false
-    public var currentSelectedRange: NSRange = NSRange(location: 0, length: 0)
-    var isApplyingInternalStateChange: Bool = false
-    var pendingEditOrigin: UndoEntryOrigin = .userTyping
-    var pendingEditSummary: String?
-    var canCoalesceLiveTyping: Bool = false
-    public var isLiveKeystrokeInProgress: Bool = false
-    var recentSelfWrites = SelfWriteHistory()
-    /// Seconds without edits before autosave writes the file. 0 saves on every edit.
-    public var autoSaveDelay: TimeInterval = 1.0
-    var pendingAutoSaveWorkItem: DispatchWorkItem?
-    /// Persistence work counts, read by the perf invariant tests.
-    var perfCounters = WorkspacePerfCounters()
-    var pendingRemoteUploads: [URL: String] = [:]
-    var remoteUploadsInFlight: Set<URL> = []
-
-    private struct CleanupHandles {
-        var terminationObserver: NSObjectProtocol?
-        var externalHighlightClearTask: Task<Void, Never>?
+        get { document.undoTimelineStore.timelines }
+        _modify { yield &document.undoTimelineStore.timelines }
     }
 
-    private let cleanupHandles = OSAllocatedUnfairLock(uncheckedState: CleanupHandles())
+    var untouchedNewFile: (url: URL, template: String)? {
+        get { document.untouchedNewFile }
+        set { document.untouchedNewFile = newValue }
+    }
+
+    var hasUnpersistedUndoChanges: Bool {
+        get { document.hasUnpersistedUndoChanges }
+        set { document.hasUnpersistedUndoChanges = newValue }
+    }
+
+    public var currentSelectedRange: NSRange {
+        get { document.currentSelectedRange }
+        set { document.currentSelectedRange = newValue }
+    }
+
+    public var currentSelectionDirection: SelectionDirection {
+        get { document.currentSelectionDirection }
+        set { document.currentSelectionDirection = newValue }
+    }
+
+    var isApplyingInternalStateChange: Bool {
+        get { document.isApplyingInternalStateChange }
+        set { document.isApplyingInternalStateChange = newValue }
+    }
+
+    var pendingEditOrigin: UndoEntryOrigin {
+        get { document.pendingEditOrigin }
+        set { document.pendingEditOrigin = newValue }
+    }
+
+    var pendingEditSummary: String? {
+        get { document.pendingEditSummary }
+        set { document.pendingEditSummary = newValue }
+    }
+
+    var canCoalesceLiveTyping: Bool {
+        get { document.canCoalesceLiveTyping }
+        set { document.canCoalesceLiveTyping = newValue }
+    }
+
+    public var isLiveKeystrokeInProgress: Bool {
+        get { document.isLiveKeystrokeInProgress }
+        set { document.isLiveKeystrokeInProgress = newValue }
+    }
+
+    var recentSelfWrites: SelfWriteHistory {
+        get { document.recentSelfWrites }
+        set { document.recentSelfWrites = newValue }
+    }
+
+    public var autoSaveDelay: TimeInterval {
+        get { document.autoSaveDelay }
+        set { document.autoSaveDelay = newValue }
+    }
+
+    var pendingAutoSaveWorkItem: DispatchWorkItem? {
+        get { document.pendingAutoSaveWorkItem }
+        set { document.pendingAutoSaveWorkItem = newValue }
+    }
+
+    var perfCounters: WorkspacePerfCounters {
+        get { document.perfCounters }
+        set { document.perfCounters = newValue }
+    }
+
+    var pendingRemoteUploads: [URL: String] {
+        get { document.pendingRemoteUploads }
+        set { document.pendingRemoteUploads = newValue }
+    }
+
+    var remoteUploadsInFlight: Set<URL> {
+        get { document.remoteUploadsInFlight }
+        set { document.remoteUploadsInFlight = newValue }
+    }
 
     var terminationObserver: NSObjectProtocol? {
-        get { cleanupHandles.withLockUnchecked { $0.terminationObserver } }
-        set { cleanupHandles.withLockUnchecked { $0.terminationObserver = newValue } }
+        get { document.terminationObserver }
+        set { document.terminationObserver = newValue }
     }
 
-    // MARK: - Editor Modes, Theme & Typography
-    var isSyncingThemeTypography: Bool = false
-    var isSyncingThemeAppearance: Bool = false
+    var externalHighlightClearTask: Task<Void, Never>? {
+        get { document.externalHighlightClearTask }
+        set { document.externalHighlightClearTask = newValue }
+    }
 
-    @Published public var appearanceMode: EditorAppearanceMode = .system {
-        didSet {
-            syncThemeAppearance()
-            guard !isRestoringState else { return }
-            userDefaults.set(appearanceMode.rawValue, forKey: Self.appearanceModeDefaultsKey)
-            sharePreference(\.appearanceMode)
+    var parentDirWatchDescriptor: Int32 { document.parentDirWatchDescriptor }
+    var watchedFileInode: UInt64 { document.watchedFileInode }
+    var folderWatchEntries: Set<String> { sidebar.folderWatchEntries }
+
+    // MARK: - Outline, Statistics & Comments (`DocumentSyncController`)
+
+    public var headings: [OutlineHeading] {
+        get { document.headings }
+        set {
+            guard document.headings != newValue else { return }
+            emitWillChangeIfLive()
+            document.headings = newValue
         }
     }
 
-    @Published public var systemIsDark: Bool = false {
-        didSet {
-            syncThemeAppearance()
+    public var activeHeadingID: String? {
+        get { document.activeHeadingID }
+        set {
+            guard document.activeHeadingID != newValue else { return }
+            emitWillChangeIfLive()
+            document.activeHeadingID = newValue
         }
+    }
+
+    public var stats: DocumentStats {
+        get { document.stats }
+        set {
+            guard document.stats != newValue else { return }
+            emitWillChangeIfLive()
+            document.stats = newValue
+        }
+    }
+
+    func updateStatsWithoutRedundantPublish(for text: String, selectedRange: NSRange? = nil) {
+        let computed = DocumentStats.compute(for: text, selectedRange: selectedRange)
+        if document.stats != computed {
+            document.stats = computed
+        }
+    }
+
+    public var pendingScrollToCharacterLocation: Int? {
+        get { document.pendingScrollToCharacterLocation }
+        set {
+            guard document.pendingScrollToCharacterLocation != newValue else { return }
+            emitWillChangeIfLive()
+            document.pendingScrollToCharacterLocation = newValue
+        }
+    }
+
+    public var selectionComments: [SelectionComment] {
+        get { document.selectionComments }
+        set {
+            guard document.selectionComments != newValue else { return }
+            emitWillChangeIfLive()
+            document.selectionComments = newValue
+        }
+    }
+
+    public var activeCommentID: UUID? {
+        get { document.activeCommentID }
+        set {
+            guard document.activeCommentID != newValue else { return }
+            emitWillChangeIfLive()
+            document.activeCommentID = newValue
+        }
+    }
+
+    public var showCommentsSidebar: Bool {
+        get { document.showCommentsSidebar }
+        set {
+            guard document.showCommentsSidebar != newValue else { return }
+            emitWillChangeIfLive()
+            document.showCommentsSidebar = newValue
+        }
+    }
+
+    public var activeCommentDraftRange: NSRange? {
+        get { document.activeCommentDraftRange }
+        set {
+            guard document.activeCommentDraftRange != newValue else { return }
+            emitWillChangeIfLive()
+            document.activeCommentDraftRange = newValue
+        }
+    }
+
+    public var activeCommentDraftText: String {
+        get { document.activeCommentDraftText }
+        set {
+            guard document.activeCommentDraftText != newValue else { return }
+            emitWillChangeIfLive()
+            document.activeCommentDraftText = newValue
+        }
+    }
+
+    public var selectionTooltipAnchor: SelectionTooltipAnchor? {
+        get { document.selectionTooltipAnchor }
+        set {
+            guard document.selectionTooltipAnchor != newValue else { return }
+            emitWillChangeIfLive()
+            document.selectionTooltipAnchor = newValue
+        }
+    }
+
+    // MARK: - App-Wide Preferences (`EditorPreferencesStore`)
+
+    public var appearanceMode: EditorAppearanceMode {
+        get { preferences.appearanceMode }
+        set { preferences.appearanceMode = newValue }
+    }
+
+    public var systemIsDark: Bool {
+        get { preferences.systemIsDark }
+        set { preferences.systemIsDark = newValue }
     }
 
     public var effectiveIsDark: Bool {
-        appearanceMode.resolvedIsDark(systemIsDark: systemIsDark)
+        preferences.effectiveIsDark
     }
 
-    func syncThemeAppearance() {
-        let dark = effectiveIsDark
-        if !isSyncingThemeAppearance && theme.isDark != dark {
-            isSyncingThemeAppearance = true
-            theme.isDark = dark
-            isSyncingThemeAppearance = false
-        }
+    public var customThemes: [EditorTheme] {
+        get { preferences.customThemes }
+        set { preferences.customThemes = newValue }
     }
 
-    @Published public var customThemes: [EditorTheme] = [] {
-        didSet {
-            guard !isRestoringState else { return }
-            if let encoded = try? JSONEncoder().encode(customThemes) {
-                userDefaults.set(encoded, forKey: Self.customThemesDefaultsKey)
-            }
-            sharePreference(\.customThemes)
-        }
+    public var theme: EditorTheme {
+        get { preferences.theme }
+        set { preferences.theme = newValue }
     }
 
-    @Published public var theme: EditorTheme = .daylight {
-        didSet {
-            let dark = effectiveIsDark
-            if !isSyncingThemeAppearance && theme.isDark != dark {
-                isSyncingThemeAppearance = true
-                theme.isDark = dark
-                isSyncingThemeAppearance = false
-                return
-            }
-            if !isSyncingThemeTypography && typography != theme.typography {
-                isSyncingThemeTypography = true
-                typography = theme.typography
-                isSyncingThemeTypography = false
-            }
-            guard !isRestoringState else { return }
-            persistActiveThemeState()
-            sharePreference(\.theme)
-        }
-    }
-    @Published public var typography: EditorTypographySettings = .default {
-        didSet {
-            if !isSyncingThemeTypography && theme.typography != typography {
-                isSyncingThemeTypography = true
-                theme.typography = typography
-                isSyncingThemeTypography = false
-            }
-            guard !isRestoringState else { return }
-            persistActiveThemeState()
-            sharePreference(\.typography)
-        }
-    }
-    @Published public var sourceCodeMode: Bool = false {
-        didSet {
-            if !isRestoringState {
-                userDefaults.set(sourceCodeMode, forKey: Self.sourceCodeModeDefaultsKey)
-                sharePreference(\.sourceCodeMode)
-            }
-        }
-    }
-    @Published public var prettyModeEnabled: Bool = true
-    @Published public var focusMode: Bool = false {
-        didSet {
-            if !isRestoringState {
-                userDefaults.set(focusMode, forKey: Self.focusModeDefaultsKey)
-                sharePreference(\.focusMode)
-            }
-        }
-    }
-    @Published public var typewriterMode: Bool = false {
-        didSet {
-            if !isRestoringState {
-                userDefaults.set(typewriterMode, forKey: Self.typewriterModeDefaultsKey)
-                sharePreference(\.typewriterMode)
-            }
-        }
-    }
-    @Published public var spellCheckEnabled: Bool = false {
-        didSet {
-            if !isRestoringState {
-                userDefaults.set(spellCheckEnabled, forKey: Self.spellCheckEnabledDefaultsKey)
-                sharePreference(\.spellCheckEnabled)
-            }
-        }
-    }
-    /// Column width that edited paragraphs are hard-wrapped to in the Markdown source (0 = off).
-    @Published public var sourceLineWidth: Int = MarkdownSourceReflow.defaultWidth {
-        didSet {
-            if !isRestoringState {
-                userDefaults.set(sourceLineWidth, forKey: Self.sourceLineWidthDefaultsKey)
-                sharePreference(\.sourceLineWidth)
-            }
-        }
-    }
-    /// Editor-wide alignment for prose.
-    @Published public var textAlignment: EditorTextAlignment = .left {
-        didSet {
-            if !isRestoringState {
-                userDefaults.set(textAlignment.rawValue, forKey: Self.textAlignmentDefaultsKey)
-                sharePreference(\.textAlignment)
-            }
-        }
-    }
-    /// Mermaid diagram shown in the pan-and-zoom sheet.
-    @Published public var expandedDiagram: ExpandedDiagram?
-    /// Paper size used by Print.
-    @Published public var printPaperSize: PrintPaperSize = .letter {
-        didSet {
-            if !isRestoringState {
-                userDefaults.set(printPaperSize.rawValue, forKey: Self.printPaperSizeDefaultsKey)
-                sharePreference(\.printPaperSize)
-            }
-        }
-    }
-    /// Page orientation used by Print (unless overridden in the document).
-    @Published public var printOrientation: PrintOrientation = .portrait {
-        didSet {
-            guard !isRestoringState else { return }
-            userDefaults.set(printOrientation.rawValue, forKey: Self.printOrientationDefaultsKey)
-            sharePreference(\.printOrientation)
-        }
-    }
-    /// Page margins used by Print (unless overridden in the document).
-    @Published public var printMargins: PrintPageMargins = .default {
-        didSet {
-            guard !isRestoringState else { return }
-            if let encoded = try? JSONEncoder().encode(printMargins) {
-                userDefaults.set(encoded, forKey: Self.printMarginsDefaultsKey)
-            }
-            sharePreference(\.printMargins)
-        }
-    }
-    /// Custom `curl` command prefix used to fetch remote media URLs (e.g. `curl -b "session=..."`).
-    @Published public var mediaCurlCommandPrefix: String = FolioMediaImageCache.defaultCurlCommandPrefix {
-        didSet {
-            FolioMediaImageCache.shared.curlCommandPrefix = mediaCurlCommandPrefix
-            guard !isRestoringState else { return }
-            userDefaults.set(mediaCurlCommandPrefix, forKey: Self.mediaCurlCommandPrefixDefaultsKey)
-            sharePreference(\.mediaCurlCommandPrefix)
-        }
-    }
-    /// When enabled, passes Remote Host Access SSH credentials (`--key` and `-u`) to `curl`.
-    @Published public var useSSHAuthForMedia: Bool = false {
-        didSet {
-            syncMediaSSHAuthConfig()
-            guard !isRestoringState else { return }
-            userDefaults.set(useSSHAuthForMedia, forKey: Self.mediaUseSSHAuthDefaultsKey)
-            sharePreference(\.useSSHAuthForMedia)
-        }
-    }
-    /// Optional SSH identity key path (`--key`) for remote media; defaults to the connected Remote Mount's key or `~/.ssh`.
-    @Published public var mediaSSHIdentityFile: String = "" {
-        didSet {
-            syncMediaSSHAuthConfig()
-            guard !isRestoringState else { return }
-            userDefaults.set(mediaSSHIdentityFile, forKey: Self.mediaSSHIdentityFileDefaultsKey)
-            sharePreference(\.mediaSSHIdentityFile)
-        }
-    }
-    /// Optional SSH username (`-u <user>:`) for remote media; defaults to the connected Remote Mount's user.
-    @Published public var mediaSSHUser: String = "" {
-        didSet {
-            syncMediaSSHAuthConfig()
-            guard !isRestoringState else { return }
-            userDefaults.set(mediaSSHUser, forKey: Self.mediaSSHUserDefaultsKey)
-            sharePreference(\.mediaSSHUser)
-        }
+    public var typography: EditorTypographySettings {
+        get { preferences.typography }
+        set { preferences.typography = newValue }
     }
 
-    /// Netscape-format cookie file that remote images and live wiki embeds send. Empty sends none.
-    @Published public var webSessionCookieFile: String = "" {
-        didSet {
-            syncWebSession()
-            guard !isRestoringState else { return }
-            userDefaults.set(webSessionCookieFile, forKey: Self.webSessionCookieFileDefaultsKey)
-            sharePreference(\.webSessionCookieFile)
-        }
-    }
-    /// Comma-separated domains whose `https` wiki embeds load live with the cookie file.
-    @Published public var trustedEmbedDomains: String = "" {
-        didSet {
-            syncWebSession()
-            guard !isRestoringState else { return }
-            userDefaults.set(trustedEmbedDomains, forKey: Self.trustedEmbedDomainsDefaultsKey)
-            sharePreference(\.trustedEmbedDomains)
-        }
-    }
-    /// Base URL of the XWiki that `{{include}}` macros read.
-    @Published public var wikiBaseURL: String = "" {
-        didSet {
-            syncWebSession()
-            guard !isRestoringState else { return }
-            userDefaults.set(wikiBaseURL, forKey: Self.wikiBaseURLDefaultsKey)
-            sharePreference(\.wikiBaseURL)
-        }
-    }
-    /// Embed templates for site-specific wiki macros, one `key = kind url [height]` per line.
-    @Published public var wikiEmbedTemplates: String = "" {
-        didSet {
-            syncWebSession()
-            guard !isRestoringState else { return }
-            userDefaults.set(wikiEmbedTemplates, forKey: Self.wikiEmbedTemplatesDefaultsKey)
-            sharePreference(\.wikiEmbedTemplates)
-        }
+    public var sourceCodeMode: Bool {
+        get { preferences.sourceCodeMode }
+        set { preferences.sourceCodeMode = newValue }
     }
 
-    // MARK: - Sidebar & Panels
-    @Published public var showSidebar: Bool = true {
-        didSet {
-            guard !isRestoringState else { return }
-            userDefaults.set(showSidebar, forKey: Self.showSidebarDefaultsKey)
-        }
+    public var prettyModeEnabled: Bool {
+        get { preferences.prettyModeEnabled }
+        set { preferences.prettyModeEnabled = newValue }
     }
-    @Published public var activeSidebarTab: SidebarTab = .outline {
-        didSet {
-            guard !isRestoringState else { return }
-            userDefaults.set(activeSidebarTab.rawValue, forKey: Self.activeSidebarTabDefaultsKey)
-        }
-    }
-    @Published public var fileDisplayStyle: FileDisplayStyle = .tree {
-        didSet {
-            guard !isRestoringState else { return }
-            userDefaults.set(fileDisplayStyle.rawValue, forKey: Self.fileDisplayStyleDefaultsKey)
-        }
-    }
-    @Published public var fileSortOrder: FileSortOrder = .name {
-        didSet {
-            guard !isRestoringState else { return }
-            userDefaults.set(fileSortOrder.rawValue, forKey: Self.fileSortOrderDefaultsKey)
-        }
-    }
-    @Published public var collapsedDirectoryPaths: Set<String> = [] {
-        didSet {
-            guard !isRestoringState else { return }
-            userDefaults.set(Array(collapsedDirectoryPaths).sorted(), forKey: Self.collapsedDirectoryPathsDefaultsKey)
-        }
-    }
-    /// File types and folders that each local sidebar folder hides, keyed by the folder's standardized path.
-    @Published public var localSidebarFilters: [String: SidebarRootFilter] = [:] {
-        didSet {
-            guard !isRestoringState else { return }
-            if let data = try? JSONEncoder().encode(localSidebarFilters) {
-                userDefaults.set(data, forKey: Self.localSidebarFiltersDefaultsKey)
-            }
-        }
-    }
-    @Published public var outlineFilterText: String = ""
 
-    // MARK: - Modals & Banners
-    @Published public var showQuickOpen: Bool = false
-    @Published public var quickOpenQuery: String = "" {
-        didSet {
-            if quickOpenQuery != oldValue {
-                quickOpenSelectedIndex = 0
-            }
-        }
+    public var focusMode: Bool {
+        get { preferences.focusMode }
+        set { preferences.focusMode = newValue }
     }
-    @Published public var quickOpenSelectedIndex: Int = 0
-    @Published public var showWordCountPopover: Bool = false
-    @Published public var showInsertTableSheet: Bool = false
-    @Published public var showSettingsModal: Bool = false
-    @Published public var showFindReplaceBar: Bool = false
-    @Published public var showDocumentReplaceControls: Bool = false
-    @Published public var findBarFocusRequestID: Int = 0
-    @Published public var showAddRemoteModal: Bool = false
-    @Published public var findQuery: String = ""
-    @Published public var replaceQuery: String = ""
 
-    // MARK: - Outline & Statistics
-    @Published public var headings: [OutlineHeading] = []
-    @Published public var activeHeadingID: String?
-    private var storedStats: DocumentStats = DocumentStats()
-    public var stats: DocumentStats {
-        get { storedStats }
+    public var typewriterMode: Bool {
+        get { preferences.typewriterMode }
+        set { preferences.typewriterMode = newValue }
+    }
+
+    public var spellCheckEnabled: Bool {
+        get { preferences.spellCheckEnabled }
+        set { preferences.spellCheckEnabled = newValue }
+    }
+
+    public var sourceLineWidth: Int {
+        get { preferences.sourceLineWidth }
+        set { preferences.sourceLineWidth = newValue }
+    }
+
+    public var textAlignment: EditorTextAlignment {
+        get { preferences.textAlignment }
+        set { preferences.textAlignment = newValue }
+    }
+
+    public var printPaperSize: PrintPaperSize {
+        get { preferences.printPaperSize }
+        set { preferences.printPaperSize = newValue }
+    }
+
+    public var printOrientation: PrintOrientation {
+        get { preferences.printOrientation }
+        set { preferences.printOrientation = newValue }
+    }
+
+    public var printMargins: PrintPageMargins {
+        get { preferences.printMargins }
+        set { preferences.printMargins = newValue }
+    }
+
+    public var mediaCurlCommandPrefix: String {
+        get { preferences.mediaCurlCommandPrefix }
+        set { preferences.mediaCurlCommandPrefix = newValue }
+    }
+
+    public var useSSHAuthForMedia: Bool {
+        get { preferences.useSSHAuthForMedia }
+        set { preferences.useSSHAuthForMedia = newValue }
+    }
+
+    public var mediaSSHIdentityFile: String {
+        get { preferences.mediaSSHIdentityFile }
+        set { preferences.mediaSSHIdentityFile = newValue }
+    }
+
+    public var mediaSSHUser: String {
+        get { preferences.mediaSSHUser }
+        set { preferences.mediaSSHUser = newValue }
+    }
+
+    public var webSessionCookieFile: String {
+        get { preferences.webSessionCookieFile }
+        set { preferences.webSessionCookieFile = newValue }
+    }
+
+    public var trustedEmbedDomains: String {
+        get { preferences.trustedEmbedDomains }
+        set { preferences.trustedEmbedDomains = newValue }
+    }
+
+    public var wikiBaseURL: String {
+        get { preferences.wikiBaseURL }
+        set { preferences.wikiBaseURL = newValue }
+    }
+
+    public var wikiEmbedTemplates: String {
+        get { preferences.wikiEmbedTemplates }
+        set { preferences.wikiEmbedTemplates = newValue }
+    }
+
+    public var recentFileURLs: [URL] {
+        get { preferences.recentFileURLs }
+        set { preferences.recentFileURLs = newValue }
+    }
+
+    // MARK: - Sidebar, Workspace Files, Search & Modals (`WorkspaceSidebarController`)
+
+    public var showSidebar: Bool {
+        get { sidebar.showSidebar }
+        set { sidebar.showSidebar = newValue }
+    }
+
+    public var activeSidebarTab: SidebarTab {
+        get { sidebar.activeSidebarTab }
+        set { sidebar.activeSidebarTab = newValue }
+    }
+
+    public var fileDisplayStyle: FileDisplayStyle {
+        get { sidebar.fileDisplayStyle }
+        set { sidebar.fileDisplayStyle = newValue }
+    }
+
+    public var fileSortOrder: FileSortOrder {
+        get { sidebar.fileSortOrder }
+        set { sidebar.fileSortOrder = newValue }
+    }
+
+    public var collapsedDirectoryPaths: Set<String> {
+        get { sidebar.collapsedDirectoryPaths }
+        set { sidebar.collapsedDirectoryPaths = newValue }
+    }
+
+    public var localSidebarFilters: [String: SidebarRootFilter] {
+        get { sidebar.localSidebarFilters }
+        set { sidebar.localSidebarFilters = newValue }
+    }
+
+    public var outlineFilterText: String {
+        get { sidebar.outlineFilterText }
         set {
-            guard storedStats != newValue else { return }
-            if !isRestoringState {
-                objectWillChange.send()
+            guard sidebar.outlineFilterText != newValue else { return }
+            emitWillChangeIfLive()
+            sidebar.outlineFilterText = newValue
+        }
+    }
+
+    public var showQuickOpen: Bool {
+        get { sidebar.showQuickOpen }
+        set {
+            guard sidebar.showQuickOpen != newValue else { return }
+            emitWillChangeIfLive()
+            sidebar.showQuickOpen = newValue
+        }
+    }
+
+    public var quickOpenQuery: String {
+        get { sidebar.quickOpenQuery }
+        set {
+            guard sidebar.quickOpenQuery != newValue else { return }
+            emitWillChangeIfLive()
+            sidebar.quickOpenQuery = newValue
+        }
+    }
+
+    public var quickOpenSelectedIndex: Int {
+        get { sidebar.quickOpenSelectedIndex }
+        set {
+            guard sidebar.quickOpenSelectedIndex != newValue else { return }
+            emitWillChangeIfLive()
+            sidebar.quickOpenSelectedIndex = newValue
+        }
+    }
+
+    public var showWordCountPopover: Bool {
+        get { sidebar.showWordCountPopover }
+        set {
+            guard sidebar.showWordCountPopover != newValue else { return }
+            emitWillChangeIfLive()
+            sidebar.showWordCountPopover = newValue
+        }
+    }
+
+    public var showInsertTableSheet: Bool {
+        get { sidebar.showInsertTableSheet }
+        set {
+            guard sidebar.showInsertTableSheet != newValue else { return }
+            emitWillChangeIfLive()
+            sidebar.showInsertTableSheet = newValue
+        }
+    }
+
+    public var showSettingsModal: Bool {
+        get { sidebar.showSettingsModal }
+        set {
+            guard sidebar.showSettingsModal != newValue else { return }
+            emitWillChangeIfLive()
+            sidebar.showSettingsModal = newValue
+        }
+    }
+
+    public var showFindReplaceBar: Bool {
+        get { sidebar.showFindReplaceBar }
+        set {
+            guard sidebar.showFindReplaceBar != newValue else { return }
+            emitWillChangeIfLive()
+            sidebar.showFindReplaceBar = newValue
+        }
+    }
+
+    public var showDocumentReplaceControls: Bool {
+        get { sidebar.showDocumentReplaceControls }
+        set {
+            guard sidebar.showDocumentReplaceControls != newValue else { return }
+            emitWillChangeIfLive()
+            sidebar.showDocumentReplaceControls = newValue
+        }
+    }
+
+    public var findBarFocusRequestID: Int {
+        get { sidebar.findBarFocusRequestID }
+        set {
+            guard sidebar.findBarFocusRequestID != newValue else { return }
+            emitWillChangeIfLive()
+            sidebar.findBarFocusRequestID = newValue
+        }
+    }
+
+    public var showAddRemoteModal: Bool {
+        get { sidebar.showAddRemoteModal }
+        set {
+            guard sidebar.showAddRemoteModal != newValue else { return }
+            emitWillChangeIfLive()
+            sidebar.showAddRemoteModal = newValue
+        }
+    }
+
+    public var findQuery: String {
+        get { sidebar.findQuery }
+        set {
+            guard sidebar.findQuery != newValue else { return }
+            emitWillChangeIfLive()
+            sidebar.findQuery = newValue
+        }
+    }
+
+    public var replaceQuery: String {
+        get { sidebar.replaceQuery }
+        set {
+            guard sidebar.replaceQuery != newValue else { return }
+            emitWillChangeIfLive()
+            sidebar.replaceQuery = newValue
+        }
+    }
+
+    public var expandedDiagram: ExpandedDiagram? {
+        get { sidebar.expandedDiagram }
+        set {
+            guard sidebar.expandedDiagram?.id != newValue?.id else { return }
+            emitWillChangeIfLive()
+            sidebar.expandedDiagram = newValue
+        }
+    }
+
+    public var workspaceFolderURL: URL? {
+        get { sidebar.workspaceFolderURL }
+        set {
+            if sidebar.workspaceFolderURL != newValue {
+                emitWillChangeIfLive()
+                sidebar.workspaceFolderURL = newValue
             }
-            storedStats = newValue
-        }
-    }
-    @Published public var pendingScrollToCharacterLocation: Int?
-
-    func updateStatsWithoutRedundantPublish(for text: String, selectedRange: NSRange? = nil) {
-        storedStats = DocumentStats.compute(for: text, selectedRange: selectedRange)
-    }
-
-    // MARK: - Selection Tooltip & Companion Comments
-    @Published public var selectionComments: [SelectionComment] = []
-    @Published public var activeCommentID: UUID?
-    @Published public var showCommentsSidebar: Bool = true
-    @Published public var activeCommentDraftRange: NSRange?
-    @Published public var activeCommentDraftText: String = ""
-    @Published public var selectionTooltipAnchor: SelectionTooltipAnchor?
-    public var currentSelectionDirection: SelectionDirection = .forward
-
-    // MARK: - Workspace Files & Search
-    @Published public var workspaceFolderURL: URL? {
-        didSet {
             guard !isRestoringState else { return }
-            persistWorkspaceFolder(workspaceFolderURL)
-        }
-    }
-    /// Local folders added to the sidebar. The primary `workspaceFolderURL` also shows when it is not in this list.
-    @Published public var localFolderURLs: [URL] = [] {
-        didSet { persistLocalFolders() }
-    }
-    @Published public var rootFileNodes: [WorkspaceFileNode] = []
-    @Published public var flatMarkdownFiles: [WorkspaceFileNode] = []
-    @Published public var recentFileURLs: [URL] = [] {
-        didSet {
-            guard !isRestoringState else { return }
-            userDefaults.set(recentFileURLs.map(\.path), forKey: Self.recentFilePathsDefaultsKey)
-            sharePreference(\.recentFileURLs)
+            persistWorkspaceFolder(newValue)
         }
     }
 
-    // MARK: - Remote Folders & Files (SSH / SFTP Multi-Root Sync)
-    public let remoteWorkspaceManager: RemoteWorkspaceManager
-    public let userDefaults: UserDefaults
-    @Published public var remoteConnectionBannerDismissed: Bool = false
-    var cancellables: Set<AnyCancellable> = []
-    var isRestoringState: Bool = true
-
-    @Published public var workspaceSearchQuery: String = ""
-    @Published public var workspaceReplaceQuery: String = ""
-    @Published public var showWorkspaceReplace: Bool = false
-    @Published public var workspaceSearchFocusRequestID: Int = 0
-    @Published public var searchCaseSensitive: Bool = false
-    @Published public var searchWholeWord: Bool = false
-    @Published public var searchUseRegex: Bool = false
-    @Published public var workspaceSearchMatches: [WorkspaceSearchMatch] = []
-
-    public weak var activeTextView: HybridMarkdownTextView?
-
-    // MARK: - Document Window
-    /// This view model's window. Nil in single-window mode.
-    public let documentWindow: DocumentWindowContext?
-    weak var windowRegistry: DocumentWindowRegistry?
-    public weak var hostWindow: NSWindow?
-    /// True while this window is the one the app menus act on.
-    @Published public internal(set) var isActiveDocumentWindow: Bool = false
-    var isApplyingSharedPreference: Bool = false
-
-    let workspaceFileWatcher: POSIXWorkspaceFileWatcher
-    var parentDirWatchDescriptor: Int32 { workspaceFileWatcher.parentDirectoryDescriptor }
-    var watchedFileInode: UInt64 { workspaceFileWatcher.watchedFileInode }
-    var folderWatchEntries: Set<String> { workspaceFileWatcher.watchedDirectoryKeys }
-    var externalHighlightClearTask: Task<Void, Never>? {
-        get { cleanupHandles.withLockUnchecked { $0.externalHighlightClearTask } }
-        set { cleanupHandles.withLockUnchecked { $0.externalHighlightClearTask = newValue } }
+    public var localFolderURLs: [URL] {
+        get { sidebar.localFolderURLs }
+        set {
+            if sidebar.localFolderURLs != newValue {
+                emitWillChangeIfLive()
+                sidebar.localFolderURLs = newValue
+            }
+            persistLocalFolders()
+        }
     }
+
+    public var rootFileNodes: [WorkspaceFileNode] {
+        get { sidebar.rootFileNodes }
+        set {
+            guard sidebar.rootFileNodes != newValue else { return }
+            emitWillChangeIfLive()
+            sidebar.rootFileNodes = newValue
+        }
+    }
+
+    public var flatMarkdownFiles: [WorkspaceFileNode] {
+        get { sidebar.flatMarkdownFiles }
+        set {
+            guard sidebar.flatMarkdownFiles != newValue else { return }
+            emitWillChangeIfLive()
+            sidebar.flatMarkdownFiles = newValue
+        }
+    }
+
+    public var remoteConnectionBannerDismissed: Bool {
+        get { sidebar.remoteConnectionBannerDismissed }
+        set {
+            guard sidebar.remoteConnectionBannerDismissed != newValue else { return }
+            emitWillChangeIfLive()
+            sidebar.remoteConnectionBannerDismissed = newValue
+        }
+    }
+
+    public var workspaceSearchQuery: String {
+        get { sidebar.workspaceSearchQuery }
+        set {
+            guard sidebar.workspaceSearchQuery != newValue else { return }
+            emitWillChangeIfLive()
+            sidebar.workspaceSearchQuery = newValue
+        }
+    }
+
+    public var workspaceReplaceQuery: String {
+        get { sidebar.workspaceReplaceQuery }
+        set {
+            guard sidebar.workspaceReplaceQuery != newValue else { return }
+            emitWillChangeIfLive()
+            sidebar.workspaceReplaceQuery = newValue
+        }
+    }
+
+    public var showWorkspaceReplace: Bool {
+        get { sidebar.showWorkspaceReplace }
+        set {
+            guard sidebar.showWorkspaceReplace != newValue else { return }
+            emitWillChangeIfLive()
+            sidebar.showWorkspaceReplace = newValue
+        }
+    }
+
+    public var workspaceSearchFocusRequestID: Int {
+        get { sidebar.workspaceSearchFocusRequestID }
+        set {
+            guard sidebar.workspaceSearchFocusRequestID != newValue else { return }
+            emitWillChangeIfLive()
+            sidebar.workspaceSearchFocusRequestID = newValue
+        }
+    }
+
+    public var searchCaseSensitive: Bool {
+        get { sidebar.searchCaseSensitive }
+        set {
+            guard sidebar.searchCaseSensitive != newValue else { return }
+            emitWillChangeIfLive()
+            sidebar.searchCaseSensitive = newValue
+        }
+    }
+
+    public var searchWholeWord: Bool {
+        get { sidebar.searchWholeWord }
+        set {
+            guard sidebar.searchWholeWord != newValue else { return }
+            emitWillChangeIfLive()
+            sidebar.searchWholeWord = newValue
+        }
+    }
+
+    public var searchUseRegex: Bool {
+        get { sidebar.searchUseRegex }
+        set {
+            guard sidebar.searchUseRegex != newValue else { return }
+            emitWillChangeIfLive()
+            sidebar.searchUseRegex = newValue
+        }
+    }
+
+    public var workspaceSearchMatches: [WorkspaceSearchMatch] {
+        get { sidebar.workspaceSearchMatches }
+        set {
+            guard sidebar.workspaceSearchMatches != newValue else { return }
+            emitWillChangeIfLive()
+            sidebar.workspaceSearchMatches = newValue
+        }
+    }
+
+    public internal(set) var isActiveDocumentWindow: Bool {
+        get { sidebar.isActiveDocumentWindow }
+        set {
+            guard sidebar.isActiveDocumentWindow != newValue else { return }
+            emitWillChangeIfLive()
+            sidebar.isActiveDocumentWindow = newValue
+        }
+    }
+
+    // MARK: - Initialization
 
     public convenience init(
         remoteWorkspaceManager: RemoteWorkspaceManager? = nil,
         userDefaults: UserDefaults? = nil,
         documentWindow: DocumentWindowContext? = nil,
         windowRegistry: DocumentWindowRegistry? = nil,
-        undoTimelineStore: UndoTimelineStore? = nil
+        undoTimelineStore: UndoTimelineStore? = nil,
+        preferencesStore: EditorPreferencesStore? = nil
     ) {
         self.init(
             remoteWorkspaceManager: remoteWorkspaceManager,
@@ -513,7 +852,8 @@ public final class EditorWorkspaceViewModel: ObservableObject, HybridMarkdownWor
             documentWindow: documentWindow,
             windowRegistry: windowRegistry,
             workspaceFileWatcher: POSIXWorkspaceFileWatcher(),
-            undoTimelineStore: undoTimelineStore
+            undoTimelineStore: undoTimelineStore,
+            preferencesStore: preferencesStore
         )
     }
 
@@ -523,31 +863,45 @@ public final class EditorWorkspaceViewModel: ObservableObject, HybridMarkdownWor
         documentWindow: DocumentWindowContext? = nil,
         windowRegistry: DocumentWindowRegistry? = nil,
         workspaceFileWatcher: POSIXWorkspaceFileWatcher,
-        undoTimelineStore: UndoTimelineStore? = nil
+        undoTimelineStore: UndoTimelineStore? = nil,
+        preferencesStore: EditorPreferencesStore? = nil
     ) {
-        let resolvedDefaults = userDefaults ?? remoteWorkspaceManager?.userDefaults ?? .standard
-        let manager = remoteWorkspaceManager ?? RemoteWorkspaceManager(userDefaults: resolvedDefaults)
+        let resolvedDefaults = userDefaults ?? remoteWorkspaceManager?.userDefaults ?? windowRegistry?.userDefaults ?? .standard
+        let manager = remoteWorkspaceManager ?? windowRegistry?.remoteWorkspaceManager ?? RemoteWorkspaceManager(userDefaults: resolvedDefaults)
+        let resolvedUndoStore = undoTimelineStore ?? windowRegistry?.undoTimelineStore ?? UndoTimelineStore()
+        let resolvedPreferences =
+            preferencesStore
+            ?? windowRegistry?.preferencesStore
+            ?? EditorPreferencesStore(userDefaults: resolvedDefaults, remoteWorkspaceManager: manager)
+
         self.userDefaults = resolvedDefaults
         self.remoteWorkspaceManager = manager
         self.documentWindow = documentWindow
         self.windowRegistry = windowRegistry
-        self.undoTimelineStore = undoTimelineStore ?? windowRegistry?.undoTimelineStore ?? UndoTimelineStore()
         self.workspaceFileWatcher = workspaceFileWatcher
-        self.markdownText = Self.defaultWelcomeDocument
+        self.preferences = resolvedPreferences
+        self.document = DocumentSyncController(
+            initialText: Self.defaultWelcomeDocument,
+            undoTimelineStore: resolvedUndoStore,
+            workspaceFileWatcher: workspaceFileWatcher
+        )
+        self.sidebar = WorkspaceSidebarController(
+            userDefaults: resolvedDefaults,
+            workspaceFileWatcher: workspaceFileWatcher
+        )
+
+        self.sidebar.onSidebarPersistedMutation = { [weak self] in
+            self?.emitWillChangeIfLive()
+        }
+        resolvedPreferences.addObserver(owner: self) { [weak self] in
+            self?.emitWillChangeIfLive()
+        }
+
         restoreStateOnInit(resolvedDefaults: resolvedDefaults, manager: manager)
         observeTerminationForPendingAutoSave()
     }
 
     deinit {
-        let (observer, clearTask) = cleanupHandles.withLockUnchecked { state -> (NSObjectProtocol?, Task<Void, Never>?) in
-            let obs = state.terminationObserver
-            let task = state.externalHighlightClearTask
-            state.terminationObserver = nil
-            state.externalHighlightClearTask = nil
-            return (obs, task)
-        }
-        if let observer { NotificationCenter.default.removeObserver(observer) }
-        clearTask?.cancel()
         workspaceFileWatcher.stopAll()
     }
 }

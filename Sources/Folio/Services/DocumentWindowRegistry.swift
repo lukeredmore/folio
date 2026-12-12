@@ -11,6 +11,7 @@ public final class DocumentWindowRegistry: ObservableObject {
 
     public let userDefaults: UserDefaults
     public let remoteWorkspaceManager: RemoteWorkspaceManager
+    public let preferencesStore: EditorPreferencesStore
     public let undoTimelineStore = UndoTimelineStore()
     /// The window that the app menus act on: the key window, or the last one that was key.
     @Published public private(set) var activeViewModel: EditorWorkspaceViewModel?
@@ -48,8 +49,13 @@ public final class DocumentWindowRegistry: ObservableObject {
     private var hasPerformedLaunchSetup = false
 
     public init(userDefaults: UserDefaults = .standard, remoteWorkspaceManager: RemoteWorkspaceManager? = nil) {
+        let resolvedManager = remoteWorkspaceManager ?? RemoteWorkspaceManager(userDefaults: userDefaults)
         self.userDefaults = userDefaults
-        self.remoteWorkspaceManager = remoteWorkspaceManager ?? RemoteWorkspaceManager(userDefaults: userDefaults)
+        self.remoteWorkspaceManager = resolvedManager
+        self.preferencesStore = EditorPreferencesStore(
+            userDefaults: userDefaults,
+            remoteWorkspaceManager: resolvedManager
+        )
     }
 
     public var viewModels: [EditorWorkspaceViewModel] {
@@ -76,7 +82,8 @@ public final class DocumentWindowRegistry: ObservableObject {
             remoteWorkspaceManager: remoteWorkspaceManager,
             userDefaults: userDefaults,
             documentWindow: context,
-            windowRegistry: self
+            windowRegistry: self,
+            preferencesStore: preferencesStore
         )
         entries[value.id] = Entry(viewModel: viewModel)
         if let url = value.initialFileURL { viewModel.addRecentFile(url) }

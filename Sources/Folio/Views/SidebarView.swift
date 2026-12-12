@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 public struct SidebarView: View {
-    @ObservedObject var viewModel: EditorWorkspaceViewModel
+    @Bindable var viewModel: EditorWorkspaceViewModel
     @ObservedObject var remoteManager: RemoteWorkspaceManager
     @State var selectedSearchMatchID: UUID?
     @State var sidebarWidth: CGFloat = 0

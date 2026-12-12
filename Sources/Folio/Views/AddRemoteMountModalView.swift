@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 public struct AddRemoteMountModalView: View {
-    @ObservedObject var viewModel: EditorWorkspaceViewModel
+    let viewModel: EditorWorkspaceViewModel
     @ObservedObject var remoteManager: RemoteWorkspaceManager
 
     /// The `RemoteHostProfile.id` of the chosen recent host, or `newHostTag`.

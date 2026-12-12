@@ -3,29 +3,10 @@ import Foundation
 
 extension EditorWorkspaceViewModel {
 
-    public static let textAlignmentDefaultsKey = "Folio.TextAlignment.v1"
-    public static let printPaperSizeDefaultsKey = "Folio.PrintPaperSize.v1"
-    public static let printOrientationDefaultsKey = "Folio.PrintOrientation.v1"
-    public static let printMarginsDefaultsKey = "Folio.PrintMargins.v1"
-
-    func restorePageLayoutSettings(from defaults: UserDefaults) {
-        textAlignment =
-            defaults.string(forKey: Self.textAlignmentDefaultsKey)
-            .flatMap(EditorTextAlignment.init(rawValue:)) ?? .left
-        printPaperSize =
-            defaults.string(forKey: Self.printPaperSizeDefaultsKey)
-            .flatMap(PrintPaperSize.init(rawValue:)) ?? .letter
-        printOrientation =
-            defaults.string(forKey: Self.printOrientationDefaultsKey)
-            .flatMap(PrintOrientation.init(rawValue:)) ?? .portrait
-        if let data = defaults.data(forKey: Self.printMarginsDefaultsKey),
-            let decoded = try? JSONDecoder().decode(PrintPageMargins.self, from: data)
-        {
-            printMargins = decoded
-        } else {
-            printMargins = .default
-        }
-    }
+    public static let textAlignmentDefaultsKey = EditorPreferencesStore.textAlignmentDefaultsKey
+    public static let printPaperSizeDefaultsKey = EditorPreferencesStore.printPaperSizeDefaultsKey
+    public static let printOrientationDefaultsKey = EditorPreferencesStore.printOrientationDefaultsKey
+    public static let printMarginsDefaultsKey = EditorPreferencesStore.printMarginsDefaultsKey
 
     /// Page layout directives parsed from the active document's LaTeX preamble or Markdown frontmatter.
     public var documentPageLayout: DocumentPageLayout {
@@ -44,13 +25,7 @@ extension EditorWorkspaceViewModel {
     /// Theme used for printing: the current theme's light appearance variant, or the light
     /// preset with the current typography when the current theme uses a single dark palette.
     var printTheme: EditorTheme {
-        guard theme.isDark else { return theme }
-        if theme.usesSeparateDarkPalette {
-            return theme.withAppearance(isDark: false)
-        }
-        var light = EditorTheme.daylight.withAppearance(isDark: false)
-        light.typography = typography
-        return light
+        preferences.printTheme
     }
 
     /// Builds an `NSPrintInfo` configured with the resolved paper size, orientation, and margins.

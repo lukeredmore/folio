@@ -40,57 +40,28 @@ extension EditorWorkspaceViewModel {
     public static let undoTimelinesDefaultsKey = "Folio.PerFileUndoTimelines.v1"
 
     public func resetTypographyToDefaults() {
-        typography = .default
+        preferences.resetTypographyToDefaults()
     }
 
     public func resetMediaCurlCommandPrefixToDefault() {
-        mediaCurlCommandPrefix = FolioMediaImageCache.defaultCurlCommandPrefix
-        useSSHAuthForMedia = false
-        mediaSSHIdentityFile = ""
-        mediaSSHUser = ""
-        webSessionCookieFile = ""
-        trustedEmbedDomains = ""
+        preferences.resetMediaCurlCommandPrefixToDefault()
     }
 
     public func reloadRemoteMediaImages() {
-        syncMediaSSHAuthConfig()
-        FolioMediaImageCache.shared.clearRemoteCache()
+        preferences.reloadRemoteMediaImages()
     }
 
     public func syncMediaSSHAuthConfig() {
-        FolioMediaImageCache.shared.sshAuthConfig = FolioMediaSSHAuthConfig(
-            isEnabled: useSSHAuthForMedia,
-            identityFile: mediaSSHIdentityFile,
-            user: mediaSSHUser,
-            mounts: remoteWorkspaceManager.mounts
-        )
+        preferences.syncMediaSSHAuthConfig()
     }
 
     /// Applies the cookie file, trusted domains, wiki base URL, and embed templates, and refetches
     /// remote images when they changed.
     public func syncWebSession() {
-        let settings = FolioWebSessionSettings(
-            cookieFilePath: webSessionCookieFile,
-            trustedDomains: FolioWebSessionSettings.domains(from: trustedEmbedDomains),
-            wikiBaseURL: wikiBaseURL,
-            embedTemplates: FolioEmbedTemplate.parse(wikiEmbedTemplates)
-        )
-        guard FolioWebSession.shared.settings != settings else { return }
-        let cookiesChanged = FolioWebSession.shared.settings.cookieFilePath != settings.cookieFilePath
-        FolioWebSession.shared.settings = settings
-        if cookiesChanged {
-            FolioMediaImageCache.shared.clearRemoteCache()
-        }
+        preferences.syncWebSession()
     }
 
     public func applySSHAuthFromMount(_ mount: RemoteMountSpec) {
-        useSSHAuthForMedia = true
-        if let user = mount.user, !user.isEmpty {
-            mediaSSHUser = user
-        }
-        if let key = mount.identityFile, !key.isEmpty {
-            mediaSSHIdentityFile = key
-        }
-        syncMediaSSHAuthConfig()
+        preferences.applySSHAuthFromMount(mount)
     }
 }

@@ -5,7 +5,7 @@ import AppKit
 import SwiftUI
 
 public struct MainWindowView: View {
-    @ObservedObject var viewModel: EditorWorkspaceViewModel
+    @Bindable var viewModel: EditorWorkspaceViewModel
     @ObservedObject var updateManager: AppUpdateManager = .shared
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var isHoveringBottomEdge: Bool = false

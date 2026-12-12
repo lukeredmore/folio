@@ -4,7 +4,7 @@ import SwiftUI
 public typealias SelectionCommentsBannerView = SelectionCommentsSidebarView
 
 public struct SelectionCommentsSidebarView: View {
-    @ObservedObject var viewModel: EditorWorkspaceViewModel
+    let viewModel: EditorWorkspaceViewModel
 
     public init(viewModel: EditorWorkspaceViewModel) {
         self.viewModel = viewModel

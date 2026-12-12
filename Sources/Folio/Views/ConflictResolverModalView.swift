@@ -4,7 +4,7 @@ import SwiftUI
 // MARK: - Interactive Conflict Resolver Modal
 
 public struct ConflictResolverModalView: View {
-    @ObservedObject var viewModel: EditorWorkspaceViewModel
+    let viewModel: EditorWorkspaceViewModel
 
     public init(viewModel: EditorWorkspaceViewModel) {
         self.viewModel = viewModel

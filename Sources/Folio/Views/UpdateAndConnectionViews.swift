@@ -114,7 +114,7 @@ public struct AppUpdateModalView: View {
 }
 
 public struct RemoteConnectionBannerView: View {
-    @ObservedObject var viewModel: EditorWorkspaceViewModel
+    let viewModel: EditorWorkspaceViewModel
     @ObservedObject var remoteManager: RemoteWorkspaceManager
 
     public init(viewModel: EditorWorkspaceViewModel) {

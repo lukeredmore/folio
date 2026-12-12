@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 public struct FindReplaceBannerView: View {
-    @ObservedObject var viewModel: EditorWorkspaceViewModel
+    @Bindable var viewModel: EditorWorkspaceViewModel
     @FocusState private var focusedField: Field?
 
     private enum Field: Hashable {

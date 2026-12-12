@@ -22,7 +22,7 @@ public struct EditorSettingsView: View {
         }
     }
 
-    @ObservedObject var viewModel: EditorWorkspaceViewModel
+    @Bindable var viewModel: EditorWorkspaceViewModel
     @State var selectedTab: SettingsTab
     @State var isSavingNewTheme: Bool = false
     @State var newThemeName: String = ""
