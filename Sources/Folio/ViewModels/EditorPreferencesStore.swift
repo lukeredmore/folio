@@ -30,6 +30,7 @@ public final class EditorPreferencesStore {
     public nonisolated static let spellCheckEnabledDefaultsKey = "Folio.SpellCheckEnabled.v1"
     public nonisolated static let sourceLineWidthDefaultsKey = "Folio.SourceLineWidth.v1"
     public nonisolated static let textAlignmentDefaultsKey = "Folio.TextAlignment.v1"
+    public nonisolated static let tableLayoutModeDefaultsKey = "Folio.TableLayoutMode.v1"
     public nonisolated static let printPaperSizeDefaultsKey = "Folio.PrintPaperSize.v1"
     public nonisolated static let printOrientationDefaultsKey = "Folio.PrintOrientation.v1"
     public nonisolated static let printMarginsDefaultsKey = "Folio.PrintMargins.v1"
@@ -196,6 +197,15 @@ public final class EditorPreferencesStore {
         didSet {
             guard !isRestoringState, textAlignment != oldValue else { return }
             userDefaults.set(textAlignment.rawValue, forKey: Self.textAlignmentDefaultsKey)
+            notifyPreferenceMutated()
+        }
+    }
+
+    /// Default layout mode for Markdown tables (Full Width with scroll, or Page Width).
+    public var tableLayoutMode: TableLayoutMode = .fullWidth {
+        didSet {
+            guard !isRestoringState, tableLayoutMode != oldValue else { return }
+            userDefaults.set(tableLayoutMode.rawValue, forKey: Self.tableLayoutModeDefaultsKey)
             notifyPreferenceMutated()
         }
     }
@@ -450,6 +460,9 @@ public final class EditorPreferencesStore {
         textAlignment =
             userDefaults.string(forKey: Self.textAlignmentDefaultsKey)
             .flatMap(EditorTextAlignment.init(rawValue:)) ?? .left
+        tableLayoutMode =
+            userDefaults.string(forKey: Self.tableLayoutModeDefaultsKey)
+            .flatMap(TableLayoutMode.init(rawValue:)) ?? .fullWidth
         printPaperSize =
             userDefaults.string(forKey: Self.printPaperSizeDefaultsKey)
             .flatMap(PrintPaperSize.init(rawValue:)) ?? .letter

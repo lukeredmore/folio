@@ -86,7 +86,9 @@ public final class MarkdownLiveStyler {
         prettyMode: Bool = true,
         baseDirectoryURL: URL? = nil,
         textAlignment: NSTextAlignment = .natural,
-        fileURL: URL? = nil
+        fileURL: URL? = nil,
+        tableLayoutMode: TableLayoutMode = .fullWidth,
+        tableLayoutOverrides: [String: TableLayoutOverride] = [:]
     ) -> MarkdownDocumentAnalysis {
         let parameters = MarkdownStyleParameters(
             theme: theme,
@@ -97,7 +99,9 @@ public final class MarkdownLiveStyler {
             prettyMode: prettyMode,
             baseDirectoryURL: baseDirectoryURL,
             textAlignment: textAlignment,
-            fileURL: fileURL
+            fileURL: fileURL,
+            tableLayoutMode: tableLayoutMode,
+            tableLayoutOverrides: tableLayoutOverrides
         )
         return styleDocument(storage, parameters: parameters, selectedRange: selectedRange).analysis
     }

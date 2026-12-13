@@ -11,7 +11,7 @@ extension HybridMarkdownTextView {
         }
         let area = NSTrackingArea(
             rect: .zero,
-            options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect],
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -59,8 +59,28 @@ extension HybridMarkdownTextView {
         return nil
     }
 
+    public override func cursorUpdate(with event: NSEvent) {
+        if activeTableColumnDrag != nil || hoveredTableDivider != nil {
+            NSCursor.resizeLeftRight.set()
+            return
+        }
+        if isHoveringTableModePill {
+            NSCursor.pointingHand.set()
+            return
+        }
+        super.cursorUpdate(with: event)
+    }
+
+    public override func mouseExited(with event: NSEvent) {
+        clearTableHoverState()
+        super.mouseExited(with: event)
+    }
+
     public override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        if NSEvent.pressedMouseButtons == 0, updateTableHoverState(at: point) {
+            return
+        }
         if NSEvent.pressedMouseButtons == 0, let hoveredComment = comment(at: point) {
             let tip = hoveredComment.commentText
             if self.toolTip != tip {
@@ -169,6 +189,10 @@ extension HybridMarkdownTextView {
     public override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
 
+        if handleTableMouseDown(at: point, event: event) {
+            return
+        }
+
         if let diagram = expandableDiagram(at: point) {
             workspaceViewModel?.expandedDiagram = diagram
             return
@@ -244,6 +268,22 @@ extension HybridMarkdownTextView {
                 self.needsDisplay = true
             }
         }
+    }
+
+    public override func mouseDragged(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if handleTableMouseDragged(at: point) {
+            return
+        }
+        super.mouseDragged(with: event)
+    }
+
+    public override func mouseUp(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if handleTableMouseUp(at: point) {
+            return
+        }
+        super.mouseUp(with: event)
     }
 
     public override func insertNewline(_ sender: Any?) {

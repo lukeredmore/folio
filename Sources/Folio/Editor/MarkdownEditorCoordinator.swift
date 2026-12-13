@@ -12,6 +12,8 @@ public final class MarkdownEditorCoordinator: NSObject, NSTextViewDelegate, Hybr
         var textAlignment: EditorTextAlignment
         var fileURL: URL?
         var focusMode: Bool
+        var tableLayoutMode: TableLayoutMode
+        var tableLayoutRevision: UInt64
 
         @MainActor
         init(viewModel: EditorWorkspaceViewModel) {
@@ -22,6 +24,8 @@ public final class MarkdownEditorCoordinator: NSObject, NSTextViewDelegate, Hybr
             self.textAlignment = viewModel.textAlignment
             self.fileURL = viewModel.currentFileURL
             self.focusMode = viewModel.focusMode
+            self.tableLayoutMode = viewModel.tableLayoutMode
+            self.tableLayoutRevision = viewModel.tableLayoutRevision
         }
     }
 
@@ -338,7 +342,9 @@ public final class MarkdownEditorCoordinator: NSObject, NSTextViewDelegate, Hybr
             prettyMode: viewModel.prettyModeEnabled,
             baseDirectoryURL: viewModel.currentFileURL?.deletingLastPathComponent() ?? viewModel.workspaceFolderURL,
             textAlignment: viewModel.textAlignment.nsAlignment,
-            fileURL: viewModel.currentFileURL
+            fileURL: viewModel.currentFileURL,
+            tableLayoutMode: viewModel.tableLayoutMode,
+            tableLayoutOverrides: viewModel.currentTableLayoutOverrides
         )
     }
 

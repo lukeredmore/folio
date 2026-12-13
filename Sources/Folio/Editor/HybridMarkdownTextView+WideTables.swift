@@ -18,7 +18,7 @@ extension HybridMarkdownTextView {
     static func tableSpans(in decorations: [LineDecoration]) -> [(range: NSRange, width: CGFloat)] {
         var spans: [(range: NSRange, width: CGFloat)] = []
         for decoration in decorations {
-            guard case let .tableRow(_, _, _, _, _, _, tableWidth, _) = decoration.kind else { continue }
+            guard case let .tableRow(_, _, _, _, _, _, tableWidth, _, _) = decoration.kind else { continue }
             if let last = spans.last, NSMaxRange(last.range) == decoration.lineRange.location {
                 spans[spans.count - 1] = (NSUnionRange(last.range, decoration.lineRange), max(last.width, tableWidth))
             } else {
@@ -133,8 +133,10 @@ extension HybridMarkdownTextView {
         defer { NSGraphicsContext.restoreGraphicsState() }
         NSBezierPath(rect: dirtyRect).setClip()
         drawWideTableGlyphs(in: dirtyRect)
+        drawWrappedTableCells(in: dirtyRect)
         if drawsBackground && NSGraphicsContext.currentContextDrawingToScreen() {
             drawTableScrollIndicators(in: dirtyRect)
+            drawTableInteractiveOverlays(in: dirtyRect)
         }
     }
 

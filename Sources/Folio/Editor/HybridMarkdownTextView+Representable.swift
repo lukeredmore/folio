@@ -87,6 +87,13 @@ public struct HybridMarkdownEditorRepresentable: NSViewRepresentable {
         textView.typographySettings = viewModel.typography
         textView.isTypewriterMode = viewModel.typewriterMode
         textView.isSourceCodeMode = viewModel.sourceCodeMode
+        let coordinator = context.coordinator
+        textView.onUpdateTableLayoutOverride = { [weak viewModel, weak textView, weak coordinator] tableKey, override, persist in
+            guard let viewModel, let textView, let coordinator else { return }
+            viewModel.updateTableLayoutOverride(override, forTableKey: tableKey, persist: persist)
+            coordinator.lastSyncedConfiguration = MarkdownEditorCoordinator.SyncedStyleConfiguration(viewModel: viewModel)
+            coordinator.restyle(textView: textView)
+        }
         context.coordinator.updateInsets(for: scrollView, textView: textView, theme: viewModel.theme)
         context.coordinator.restyle(textView: textView)
         textView.scrollRangeToVisible(initialRange)

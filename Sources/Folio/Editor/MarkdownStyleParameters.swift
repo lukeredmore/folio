@@ -1,4 +1,5 @@
 import AppKit
+import FolioModels
 
 /// Inputs of a Markdown restyle other than the text and the selection. Two passes with equal
 /// parameters, text, and selection produce the same attributes, decorations, and headings.
@@ -12,6 +13,8 @@ package struct MarkdownStyleParameters: Equatable {
     package let baseDirectoryURL: URL?
     package let textAlignment: NSTextAlignment
     package let fileURL: URL?
+    package let tableLayoutMode: TableLayoutMode
+    package let tableLayoutOverrides: [String: TableLayoutOverride]
 
     package init(
         theme: EditorTheme,
@@ -22,7 +25,9 @@ package struct MarkdownStyleParameters: Equatable {
         prettyMode: Bool,
         baseDirectoryURL: URL?,
         textAlignment: NSTextAlignment,
-        fileURL: URL?
+        fileURL: URL?,
+        tableLayoutMode: TableLayoutMode = .fullWidth,
+        tableLayoutOverrides: [String: TableLayoutOverride] = [:]
     ) {
         self.theme = theme
         self.typography = typography
@@ -33,6 +38,8 @@ package struct MarkdownStyleParameters: Equatable {
         self.baseDirectoryURL = baseDirectoryURL
         self.textAlignment = textAlignment
         self.fileURL = fileURL
+        self.tableLayoutMode = tableLayoutMode
+        self.tableLayoutOverrides = tableLayoutOverrides
     }
 }
 

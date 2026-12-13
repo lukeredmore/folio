@@ -1,5 +1,6 @@
 import AppKit
 import FolioEngineFFI
+import FolioModels
 import SwiftUI
 
 @MainActor
@@ -125,6 +126,12 @@ public final class HybridMarkdownTextView: NSTextView {
     /// Horizontal scroll offset of each table wider than the canvas, by the table's first character.
     var tableScrollOffsets: [Int: CGFloat] = [:]
     var overflowingTables: [OverflowingTable] = []
+    var hoveredTableRange: NSRange?
+    var hoveredTableDivider: TableDividerHit?
+    var isHoveringTableModePill: Bool = false
+    var activeTableColumnDrag: TableColumnDragState?
+    /// Callback `(tableKey, override, persistToDisk)` invoked when the user resizes a column or toggles table width mode.
+    public var onUpdateTableLayoutOverride: ((String, TableLayoutOverride, Bool) -> Void)?
 
     public var externalUpdateHighlightRanges: [NSRange] = [] {
         didSet {
