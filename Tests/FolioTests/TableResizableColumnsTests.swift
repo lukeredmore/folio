@@ -201,6 +201,7 @@ final class TableResizableColumnsTests: XCTestCase {
             effectiveMode: block.metadata.effectiveMode,
             columnIndex: 0,
             startMouseX: dividerX,
+            lockedRegionX: block.startX - textView.textContainerOrigin.x,
             initialWidths: block.metadata.columnWidths,
             currentWidths: block.metadata.columnWidths
         )
@@ -238,6 +239,7 @@ final class TableResizableColumnsTests: XCTestCase {
             effectiveMode: block.metadata.effectiveMode,
             columnIndex: lastIndex,
             startMouseX: rightEdgeX,
+            lockedRegionX: block.startX - textView.textContainerOrigin.x,
             initialWidths: block.metadata.columnWidths,
             currentWidths: block.metadata.columnWidths
         )
@@ -248,5 +250,127 @@ final class TableResizableColumnsTests: XCTestCase {
         let finalCommit = try XCTUnwrap(capturedOverrides.last)
         XCTAssertTrue(finalCommit.2)
         XCTAssertEqual(finalCommit.1.columnWidths?[lastIndex] ?? 0, max(TableColumnLayout.minDraggedColumnWidth, ceil(initialLastWidth - 40)), accuracy: 1.0)
+    }
+
+    func testHoveringAndClickingPageWidthPillStaysVisibleAndSwitchesMode() throws {
+        // Tall 12-row wide table so a small hover probe around the pill would fail if grouping culled rows first.
+        let bodyRows = (0..<12).map { i in
+            "| Row \(i) | Active | Owner \(i) | Long description explaining incremental parsing and layout details for row \(i) | Extra notes for row \(i) |"
+        }
+        let tallWideMarkdown =
+            """
+            # Tall Wide Table
+
+            | Component | Status | Owner | Description | Notes |
+            | :--- | :---: | :--- | :--- | :--- |
+            """ + "\n" + bodyRows.joined(separator: "\n")
+
+        let textView = makeTextView(tallWideMarkdown, columnWidth: 620, canvasWidth: 900, mode: .fullWidth)
+        var overrides: [String: TableLayoutOverride] = [:]
+        textView.onUpdateTableLayoutOverride = { key, override, _ in
+            overrides[key] = override
+            guard let storage = textView.textStorage else { return }
+            let analysis = MarkdownLiveStyler.applyStyles(
+                to: storage,
+                theme: .daylight,
+                sourceCodeMode: false,
+                focusMode: false,
+                selectedRange: NSRange(location: 0, length: 0),
+                containerWidth: 620,
+                tableLayoutMode: .fullWidth,
+                tableLayoutOverrides: overrides
+            )
+            textView.lineDecorations = analysis.decorations
+            if let container = textView.textContainer {
+                textView.layoutManager?.ensureLayout(for: container)
+            }
+        }
+
+        let fullBlock = try XCTUnwrap(textView.tableVisualBlocks().first)
+        XCTAssertGreaterThan(fullBlock.tableWidth, 620)
+        let pillRect = textView.tableModePillRect(for: fullBlock)
+        let pillCenter = NSPoint(x: pillRect.midX, y: pillRect.midY)
+
+        // Hovering the pill must keep hoveredTableRange equal to the full table range used by drawTableInteractiveOverlays.
+        XCTAssertTrue(textView.updateTableHoverState(at: pillCenter))
+        XCTAssertTrue(textView.isHoveringTableModePill)
+        XCTAssertEqual(textView.hoveredTableRange, fullBlock.range)
+
+        let clickEvent = try XCTUnwrap(
+            NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: pillCenter,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: 1.0
+            )
+        )
+        XCTAssertTrue(textView.handleTableMouseDown(at: pillCenter, event: clickEvent))
+
+        let updatedBlock = try XCTUnwrap(textView.tableVisualBlocks().first)
+        XCTAssertEqual(updatedBlock.metadata.effectiveMode, .pageWidth)
+        XCTAssertLessThanOrEqual(updatedBlock.tableWidth, 621.0)
+        XCTAssertTrue(textView.overflowingTables.isEmpty)
+    }
+
+    func testDraggingRightmostColumnOfOverflowingTableTracksCursorOneToOne() throws {
+        let textView = makeTextView(wideMarkdown, columnWidth: 620, canvasWidth: 900, mode: .fullWidth)
+        var overrides: [String: TableLayoutOverride] = [:]
+        textView.onUpdateTableLayoutOverride = { key, override, _ in
+            overrides[key] = override
+            guard let storage = textView.textStorage else { return }
+            let analysis = MarkdownLiveStyler.applyStyles(
+                to: storage,
+                theme: .daylight,
+                sourceCodeMode: false,
+                focusMode: false,
+                selectedRange: NSRange(location: 0, length: 0),
+                containerWidth: 620,
+                tableLayoutMode: .fullWidth,
+                tableLayoutOverrides: overrides
+            )
+            textView.lineDecorations = analysis.decorations
+            if let container = textView.textContainer {
+                textView.layoutManager?.ensureLayout(for: container)
+            }
+        }
+
+        // Scroll the overflowing table all the way to the right edge.
+        let overflowing = try XCTUnwrap(textView.overflowingTables.first)
+        textView.tableScrollOffsets[overflowing.range.location] = overflowing.maxScroll
+        textView.refreshWideTableLayout()
+        if let container = textView.textContainer {
+            textView.layoutManager?.ensureLayout(for: container)
+        }
+
+        let startBlock = try XCTUnwrap(textView.tableVisualBlocks().first)
+        let startRightEdgeX = startBlock.startX + startBlock.metadata.columnWidths.reduce(0, +)
+        let midY = startBlock.rect.midY
+
+        let downEvent = try XCTUnwrap(
+            NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: NSPoint(x: startRightEdgeX, y: midY),
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: 1.0
+            )
+        )
+        XCTAssertTrue(textView.handleTableMouseDown(at: NSPoint(x: startRightEdgeX, y: midY), event: downEvent))
+        XCTAssertTrue(textView.handleTableMouseDragged(at: NSPoint(x: startRightEdgeX - 120, y: midY)))
+
+        let draggedBlock = try XCTUnwrap(textView.tableVisualBlocks().first)
+        let draggedRightEdgeX = draggedBlock.startX + draggedBlock.metadata.columnWidths.reduce(0, +)
+        XCTAssertEqual(draggedRightEdgeX, startRightEdgeX - 120, accuracy: 2.0, "Rightmost border must track cursor 1:1 during drag")
+
+        XCTAssertTrue(textView.handleTableMouseUp(at: NSPoint(x: startRightEdgeX - 120, y: midY)))
     }
 }
