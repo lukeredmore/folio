@@ -14,6 +14,7 @@ public final class DocumentWindowRegistry: ObservableObject {
     public let remoteWorkspaceManager: RemoteWorkspaceManager
     public let preferencesStore: EditorPreferencesStore
     public let undoTimelineStore = UndoTimelineStore()
+    public let tableLayoutStore = TableLayoutStore()
     /// The window that the app menus act on: the key window, or the last one that was key.
     @Published public private(set) var activeViewModel: EditorWorkspaceViewModel?
     /// Set from a SwiftUI view, because `openWindow` is only available in the view environment.

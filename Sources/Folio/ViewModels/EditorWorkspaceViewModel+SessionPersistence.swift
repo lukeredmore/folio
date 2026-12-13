@@ -13,6 +13,7 @@ extension EditorWorkspaceViewModel {
         sidebar.restoreAppearanceDefaults()
 
         undoTimelineStore.loadIfNeeded(from: resolvedDefaults, defaultsKey: Self.undoTimelinesDefaultsKey)
+        tableLayoutStore.loadIfNeeded(from: resolvedDefaults)
 
         // Restore open file / buffer session if available
         let sessionSource = resolveDocumentSessionSource(in: resolvedDefaults)

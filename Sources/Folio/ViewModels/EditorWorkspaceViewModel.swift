@@ -235,7 +235,7 @@ public final class EditorWorkspaceViewModel: ObservableObject, HybridMarkdownWor
     }
 
     var undoTimelineStore: UndoTimelineStore { document.undoTimelineStore }
-
+    let tableLayoutStore: TableLayoutStore
     var perFileUndoTimelines: [String: DocumentUndoTimeline] {
         get { document.undoTimelineStore.timelines }
         _modify { yield &document.undoTimelineStore.timelines }
@@ -493,6 +493,42 @@ public final class EditorWorkspaceViewModel: ObservableObject, HybridMarkdownWor
     public var textAlignment: EditorTextAlignment {
         get { preferences.textAlignment }
         set { preferences.textAlignment = newValue }
+    }
+
+    /// Default layout mode for Markdown tables (Full Width with scroll, or Page Width).
+    public var tableLayoutMode: TableLayoutMode {
+        get { preferences.tableLayoutMode }
+        set { preferences.tableLayoutMode = newValue }
+    }
+
+    /// Bumped whenever per-table overrides change so open editor views restyle immediately.
+    public var tableLayoutRevision: UInt64 = 0
+
+    public var currentTableLayoutOverrides: [String: TableLayoutOverride] {
+        tableLayoutStore.loadIfNeeded(from: userDefaults)
+        return tableLayoutStore.overrides(forDocument: undoTimelineKey(for: currentFileURL))
+    }
+
+    public func updateTableLayoutOverride(
+        _ override: TableLayoutOverride,
+        forTableKey tableKey: String,
+        persist: Bool = true
+    ) {
+        let docKey = undoTimelineKey(for: currentFileURL)
+        tableLayoutStore.loadIfNeeded(from: userDefaults)
+        if persist {
+            tableLayoutStore.setOverride(override, forDocument: docKey, tableKey: tableKey, defaults: userDefaults)
+        } else {
+            var docOverrides = tableLayoutStore.layoutsByDocument[docKey] ?? [:]
+            if override.isEmpty {
+                docOverrides.removeValue(forKey: tableKey)
+            } else {
+                docOverrides[tableKey] = override
+            }
+            tableLayoutStore.layoutsByDocument[docKey] = docOverrides
+        }
+        emitWillChangeIfLive()
+        tableLayoutRevision &+= 1
     }
 
     public var printPaperSize: PrintPaperSize {
@@ -852,6 +888,7 @@ public final class EditorWorkspaceViewModel: ObservableObject, HybridMarkdownWor
         documentWindow: DocumentWindowContext? = nil,
         windowRegistry: DocumentWindowRegistry? = nil,
         undoTimelineStore: UndoTimelineStore? = nil,
+        tableLayoutStore: TableLayoutStore? = nil,
         preferencesStore: EditorPreferencesStore? = nil
     ) {
         self.init(
@@ -861,6 +898,7 @@ public final class EditorWorkspaceViewModel: ObservableObject, HybridMarkdownWor
             windowRegistry: windowRegistry,
             workspaceFileWatcher: POSIXWorkspaceFileWatcher(),
             undoTimelineStore: undoTimelineStore,
+            tableLayoutStore: tableLayoutStore,
             preferencesStore: preferencesStore
         )
     }
@@ -872,6 +910,7 @@ public final class EditorWorkspaceViewModel: ObservableObject, HybridMarkdownWor
         windowRegistry: DocumentWindowRegistry? = nil,
         workspaceFileWatcher: POSIXWorkspaceFileWatcher,
         undoTimelineStore: UndoTimelineStore? = nil,
+        tableLayoutStore: TableLayoutStore? = nil,
         preferencesStore: EditorPreferencesStore? = nil
     ) {
         let resolvedDefaults = userDefaults ?? remoteWorkspaceManager?.userDefaults ?? windowRegistry?.userDefaults ?? .standard
@@ -886,6 +925,7 @@ public final class EditorWorkspaceViewModel: ObservableObject, HybridMarkdownWor
         self.remoteWorkspaceManager = manager
         self.documentWindow = documentWindow
         self.windowRegistry = windowRegistry
+        self.tableLayoutStore = tableLayoutStore ?? windowRegistry?.tableLayoutStore ?? TableLayoutStore()
         self.workspaceFileWatcher = workspaceFileWatcher
         self.preferences = resolvedPreferences
         self.document = DocumentSyncController(

@@ -131,7 +131,7 @@ extension HybridMarkdownTextView {
             lineRect.origin.y += origin.y
             lineRect.size.width = max(lineRect.size.width, contentWidth)
 
-            if case let .tableRow(_, _, _, _, _, _, tableWidth, _) = dec.kind {
+            if case let .tableRow(_, _, _, _, _, _, tableWidth, _, _) = dec.kind {
                 lineRect.size.width = max(lineRect.size.width, tableWidth)
             }
 
@@ -253,6 +253,11 @@ extension HybridMarkdownTextView {
                 mathBox.drawBox(drawX, baselineY, mathColor)
 
             case let .inlineCode(codeRange, codeFontSize, dimFactor):
+                if let storage = self.textStorage, codeRange.location < storage.length,
+                    storage.attribute(MarkdownLiveStyler.collapsedTokenAttributeKey, at: codeRange.location, effectiveRange: nil) != nil
+                {
+                    continue
+                }
                 let pillRects = Self.inlineCodePillRects(
                     for: codeRange,
                     codeFontSize: codeFontSize,
@@ -269,6 +274,11 @@ extension HybridMarkdownTextView {
                 }
 
             case let .kbdPill(kbdRange, kbdFontSize, dimFactor):
+                if let storage = self.textStorage, kbdRange.location < storage.length,
+                    storage.attribute(MarkdownLiveStyler.collapsedTokenAttributeKey, at: kbdRange.location, effectiveRange: nil) != nil
+                {
+                    continue
+                }
                 let kbdGlyphs = layoutManager.glyphRange(forCharacterRange: kbdRange, actualCharacterRange: nil)
                 guard kbdGlyphs.location != NSNotFound else { continue }
                 var kbdRect = Self.enclosingGlyphRect(forGlyphRange: kbdGlyphs, in: layoutManager, textContainer: textContainer)

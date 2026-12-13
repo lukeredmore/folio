@@ -4,6 +4,7 @@ import Foundation
 extension EditorWorkspaceViewModel {
 
     public static let textAlignmentDefaultsKey = EditorPreferencesStore.textAlignmentDefaultsKey
+    public static let tableLayoutModeDefaultsKey = EditorPreferencesStore.tableLayoutModeDefaultsKey
     public static let printPaperSizeDefaultsKey = EditorPreferencesStore.printPaperSizeDefaultsKey
     public static let printOrientationDefaultsKey = EditorPreferencesStore.printOrientationDefaultsKey
     public static let printMarginsDefaultsKey = EditorPreferencesStore.printMarginsDefaultsKey
@@ -104,7 +105,9 @@ extension EditorWorkspaceViewModel {
                 prettyMode: prettyModeEnabled,
                 baseDirectoryURL: currentFileURL?.deletingLastPathComponent() ?? workspaceFolderURL,
                 textAlignment: effectiveAlignment,
-                fileURL: currentFileURL
+                fileURL: currentFileURL,
+                tableLayoutMode: tableLayoutMode,
+                tableLayoutOverrides: currentTableLayoutOverrides
             )
         }
         _ = style()

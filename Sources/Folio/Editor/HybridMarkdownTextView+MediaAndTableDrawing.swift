@@ -230,12 +230,10 @@ extension HybridMarkdownTextView {
             let hrRect = NSRect(x: origin.x, y: midY - 0.75, width: contentWidth, height: 1.5)
             NSBezierPath(roundedRect: hrRect, xRadius: 0.75, yRadius: 0.75).fill()
 
-        case let .tableRow(isHeader, isSeparator, isFirstRow, isLastRow, bodyRowIndex, tableOffsetX, tableWidth, columnDividers):
-            let effectiveWidth = max(tableWidth, 240.0)
+        case let .tableRow(isHeader, isSeparator, isFirstRow, isLastRow, bodyRowIndex, tableOffsetX, tableWidth, columnDividers, _):
+            let effectiveWidth = max(tableWidth, 48.0)
             let rowFragment = layoutManager.lineFragmentRect(forGlyphAt: glyphRange.location, effectiveRange: nil)
-            let startX =
-                origin.x + rowFragment.minX
-                + (tableOffsetX > 0 ? tableOffsetX : max(0.0, floor((min(contentWidth, rowFragment.width) - effectiveWidth) * 0.5)))
+            let startX = origin.x + rowFragment.minX + tableOffsetX
             let usedFrag = layoutManager.lineFragmentUsedRect(forGlyphAt: glyphRange.location, effectiveRange: nil)
             let rowY = origin.y + usedFrag.minY
             let rowH = max(isSeparator ? 2.0 : 32.0, usedFrag.height)

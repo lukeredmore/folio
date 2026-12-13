@@ -46,6 +46,10 @@ public struct FolioAppIdentity: Equatable, Sendable {
         applicationSupportDirectory(in: applicationSupport).appendingPathComponent("undo_timelines.json")
     }
 
+    public func tableLayoutsFileURL(in applicationSupport: URL) -> URL {
+        applicationSupportDirectory(in: applicationSupport).appendingPathComponent("table_layouts.json")
+    }
+
     public func remoteWorkspacesDirectory(in applicationSupport: URL) -> URL {
         applicationSupportDirectory(in: applicationSupport).appendingPathComponent("RemoteWorkspaces", isDirectory: true)
     }

@@ -32,8 +32,26 @@ extension EditorSettingsView {
                     range: 480.0...1600.0,
                     step: 20.0
                 )
+
+                Divider().opacity(0.5)
+
+                HStack {
+                    Text("Table Width")
+                        .font(.system(size: 12))
+                    Spacer()
+                    Picker("Table Width", selection: $viewModel.tableLayoutMode) {
+                        ForEach(TableLayoutMode.allCases, id: \.self) { mode in
+                            Text(mode.displayTitle).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 170)
+                }
+                .help("Full Width renders columns at natural width with horizontal scroll. Page Width fits columns into the page with wrapped text.")
+
                 Text(
-                    "The column is always centered. Tables wider than the column are centered at full width, and scroll sideways on their own when wider than the window."
+                    "The column is always centered. Drag any table column border to resize it, double-click to auto-fit, or hover a table to toggle Page Width."
                 )
                 .font(.system(size: 10.5))
                 .foregroundColor(.secondary)

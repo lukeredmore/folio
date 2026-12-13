@@ -29,7 +29,7 @@ final class MarkdownAstAndTableTests: XCTestCase {
         )
 
         let tableDecs = analysis.decorations.compactMap { dec -> (Bool, Bool, CGFloat, CGFloat, [CGFloat])? in
-            if case .tableRow(let isHeader, let isSep, _, _, _, let offsetX, let tableWidth, let columnDividers) = dec.kind {
+            if case .tableRow(let isHeader, let isSep, _, _, _, let offsetX, let tableWidth, let columnDividers, _) = dec.kind {
                 return (isHeader, isSep, offsetX, tableWidth, columnDividers)
             }
             return nil

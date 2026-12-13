@@ -190,6 +190,14 @@ extension FolioAppCommands {
             Toggle("Typewriter Mode", isOn: $viewModel.typewriterMode)
                 .keyboardShortcut(KeyEquivalent(Character(UnicodeScalar(NSF9FunctionKey)!)), modifiers: [])
 
+            Toggle(
+                "Page Width Tables",
+                isOn: Binding(
+                    get: { viewModel.tableLayoutMode == .pageWidth },
+                    set: { viewModel.tableLayoutMode = $0 ? .pageWidth : .fullWidth }
+                )
+            )
+
             Divider()
 
             Toggle("Word Count Popover", isOn: $viewModel.showWordCountPopover)

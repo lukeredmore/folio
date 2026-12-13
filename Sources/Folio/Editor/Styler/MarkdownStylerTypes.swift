@@ -1,11 +1,63 @@
 import AppKit
 import FolioEngineFFI
+import FolioModels
 import Foundation
 
 public enum TableColumnAlignment: Equatable {
     case left
     case center
     case right
+
+    public var nsAlignment: NSTextAlignment {
+        switch self {
+        case .left: return .left
+        case .center: return .center
+        case .right: return .right
+        }
+    }
+}
+
+/// Pre-laid-out multi-line cell drawn when a table column is narrower than its content.
+public struct RenderedTableCell: Equatable {
+    public let columnIndex: Int
+    public let x: CGFloat
+    public let width: CGFloat
+    public let textHeight: CGFloat
+    public let attributedText: NSAttributedString
+
+    public init(columnIndex: Int, x: CGFloat, width: CGFloat, textHeight: CGFloat, attributedText: NSAttributedString) {
+        self.columnIndex = columnIndex
+        self.x = x
+        self.width = width
+        self.textHeight = textHeight
+        self.attributedText = attributedText
+    }
+}
+
+/// Per-table layout metadata carried on `.tableRow` decorations for drag-resize, mode toggle, and wrapped drawing.
+public struct TableRowMetadata: Equatable {
+    public let tableKey: String
+    public let effectiveMode: TableLayoutMode
+    public let hasCustomWidths: Bool
+    public let columnWidths: [CGFloat]
+    public let naturalColumnWidths: [CGFloat]
+    public let wrappedCells: [RenderedTableCell]
+
+    public init(
+        tableKey: String,
+        effectiveMode: TableLayoutMode,
+        hasCustomWidths: Bool,
+        columnWidths: [CGFloat],
+        naturalColumnWidths: [CGFloat],
+        wrappedCells: [RenderedTableCell] = []
+    ) {
+        self.tableKey = tableKey
+        self.effectiveMode = effectiveMode
+        self.hasCustomWidths = hasCustomWidths
+        self.columnWidths = columnWidths
+        self.naturalColumnWidths = naturalColumnWidths
+        self.wrappedCells = wrappedCells
+    }
 }
 
 public enum BlockDecorationKind: Equatable {
@@ -44,7 +96,8 @@ public enum BlockDecorationKind: Equatable {
         bodyRowIndex: Int,
         tableOffsetX: CGFloat,
         tableWidth: CGFloat,
-        columnDividers: [CGFloat]
+        columnDividers: [CGFloat],
+        metadata: TableRowMetadata
     )
     case latexPreambleCard(
         title: String,
