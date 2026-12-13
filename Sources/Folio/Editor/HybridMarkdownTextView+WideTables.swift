@@ -43,8 +43,20 @@ extension HybridMarkdownTextView {
 
         var regions: [WideBlockTextContainer.Region] = []
         var overflowing: [OverflowingTable] = []
-        for table in tables where table.width > column + 0.5 {
+        for table in tables {
             let width = ceil(table.width)
+            if let drag = activeTableColumnDrag, drag.tableRange.location == table.range.location {
+                // Keep the table's x-origin frozen during drag so every column divider (including
+                // the rightmost border) tracks the pointer 1:1 without centering or scroll clamping.
+                if width > column + 0.5 || abs(drag.lockedRegionX) > 0.5 {
+                    regions.append(.init(range: table.range, x: drag.lockedRegionX, width: max(width, column)))
+                }
+                if width > available {
+                    overflowing.append(OverflowingTable(range: table.range, width: width, visibleWidth: available))
+                }
+                continue
+            }
+            guard table.width > column + 0.5 else { continue }
             if width <= available {
                 regions.append(.init(range: table.range, x: -floor((width - column) / 2), width: width))
             } else {

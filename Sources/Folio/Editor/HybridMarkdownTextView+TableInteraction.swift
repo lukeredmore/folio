@@ -16,6 +16,7 @@ struct TableColumnDragState {
     let effectiveMode: TableLayoutMode
     let columnIndex: Int
     let startMouseX: CGFloat
+    let lockedRegionX: CGFloat
     let initialWidths: [CGFloat]
     var currentWidths: [CGFloat]
 }
@@ -64,79 +65,102 @@ extension HybridMarkdownTextView {
         let origin = self.textContainerOrigin
         let fullContentWidth = self.bounds.width - origin.x * 2
         let contentWidth = proseColumnWidth > 0 ? proseColumnWidth : fullContentWidth
-        let visibleChars = probeRect.flatMap { visibleDecorationCharacterRange(for: $0, margin: 120.0) }
+        let visibleChars = probeRect.flatMap { visibleDecorationCharacterRange(for: $0, margin: 200.0) }
         let margin = Self.wideTableCanvasMargin
 
-        var blocks: [TableVisualBlock] = []
-        var activeRange: NSRange?
-        var activeMinY: CGFloat = .greatestFiniteMagnitude
-        var activeMaxY: CGFloat = 0
-        var activeStartX: CGFloat = 0
-        var activeWidth: CGFloat = 0
-        var activeDividers: [CGFloat] = []
-        var activeMeta: TableRowMetadata?
-
-        func flush() {
-            guard let range = activeRange, let meta = activeMeta, activeMaxY > activeMinY else {
-                activeRange = nil
-                activeMeta = nil
-                return
-            }
-            let rect = NSRect(x: activeStartX, y: activeMinY, width: activeWidth, height: activeMaxY - activeMinY)
-            let visMinX = max(margin, rect.minX)
-            let visMaxX = min(bounds.width - margin, rect.maxX)
-            let visibleRect = NSRect(x: visMinX, y: rect.minY, width: max(0, visMaxX - visMinX), height: rect.height)
-            blocks.append(
-                TableVisualBlock(
-                    range: range,
-                    rect: rect,
-                    visibleRect: visibleRect,
-                    startX: activeStartX,
-                    tableWidth: activeWidth,
-                    columnDividers: activeDividers,
-                    metadata: meta
-                )
-            )
-            activeRange = nil
-            activeMeta = nil
+        // Always group consecutive .tableRow decorations into complete table spans BEFORE culling,
+        // so hover/click/draw always see the exact same full table range and top minY.
+        struct RawTableSpan {
+            var range: NSRange
+            var firstDec: LineDecoration
+            var firstIsSeparator: Bool
+            var firstOffsetX: CGFloat
+            var lastDec: LineDecoration
+            var lastIsSeparator: Bool
+            var lastOffsetX: CGFloat
+            var tableWidth: CGFloat
+            var columnDividers: [CGFloat]
+            var metadata: TableRowMetadata
         }
 
+        var spans: [RawTableSpan] = []
         for dec in lineDecorations {
             guard case let .tableRow(_, isSeparator, _, _, _, tableOffsetX, tableWidth, columnDividers, metadata) = dec.kind else {
                 continue
             }
-            if let visibleChars, !Self.decorationSpan(dec.lineRange, touches: visibleChars) {
+            if let last = spans.last, NSMaxRange(last.range) == dec.lineRange.location {
+                var updated = last
+                updated.range = NSUnionRange(last.range, dec.lineRange)
+                updated.lastDec = dec
+                updated.lastIsSeparator = isSeparator
+                updated.lastOffsetX = tableOffsetX
+                updated.tableWidth = max(last.tableWidth, tableWidth)
+                spans[spans.count - 1] = updated
+            } else {
+                spans.append(
+                    RawTableSpan(
+                        range: dec.lineRange,
+                        firstDec: dec,
+                        firstIsSeparator: isSeparator,
+                        firstOffsetX: tableOffsetX,
+                        lastDec: dec,
+                        lastIsSeparator: isSeparator,
+                        lastOffsetX: tableOffsetX,
+                        tableWidth: tableWidth,
+                        columnDividers: columnDividers,
+                        metadata: metadata
+                    )
+                )
+            }
+        }
+
+        var blocks: [TableVisualBlock] = []
+        blocks.reserveCapacity(spans.count)
+        for span in spans {
+            if let visibleChars, !Self.decorationSpan(span.range, touches: visibleChars) {
                 continue
             }
             guard
-                let geom = tableRowGeometry(
-                    for: dec,
-                    isSeparator: isSeparator,
-                    tableOffsetX: tableOffsetX,
-                    tableWidth: tableWidth,
+                let firstGeom = tableRowGeometry(
+                    for: span.firstDec,
+                    isSeparator: span.firstIsSeparator,
+                    tableOffsetX: span.firstOffsetX,
+                    tableWidth: span.tableWidth,
+                    layoutManager: layoutManager,
+                    origin: origin,
+                    contentWidth: contentWidth
+                ),
+                let lastGeom = tableRowGeometry(
+                    for: span.lastDec,
+                    isSeparator: span.lastIsSeparator,
+                    tableOffsetX: span.lastOffsetX,
+                    tableWidth: span.tableWidth,
                     layoutManager: layoutManager,
                     origin: origin,
                     contentWidth: contentWidth
                 )
             else { continue }
 
-            if let cur = activeRange, NSMaxRange(cur) == dec.lineRange.location {
-                activeRange = NSUnionRange(cur, dec.lineRange)
-                activeMinY = min(activeMinY, geom.rowRect.minY)
-                activeMaxY = max(activeMaxY, geom.rowRect.maxY)
-                activeWidth = max(activeWidth, geom.effectiveWidth)
-            } else {
-                flush()
-                activeRange = dec.lineRange
-                activeMinY = geom.rowRect.minY
-                activeMaxY = geom.rowRect.maxY
-                activeStartX = geom.startX
-                activeWidth = geom.effectiveWidth
-                activeDividers = columnDividers
-                activeMeta = metadata
-            }
+            let minY = min(firstGeom.rowRect.minY, lastGeom.rowRect.minY)
+            let maxY = max(firstGeom.rowRect.maxY, lastGeom.rowRect.maxY)
+            guard maxY > minY else { continue }
+            let effectiveWidth = max(firstGeom.effectiveWidth, lastGeom.effectiveWidth)
+            let rect = NSRect(x: firstGeom.startX, y: minY, width: effectiveWidth, height: maxY - minY)
+            let visMinX = max(margin, rect.minX)
+            let visMaxX = min(bounds.width - margin, rect.maxX)
+            let visibleRect = NSRect(x: visMinX, y: rect.minY, width: max(0, visMaxX - visMinX), height: rect.height)
+            blocks.append(
+                TableVisualBlock(
+                    range: span.range,
+                    rect: rect,
+                    visibleRect: visibleRect,
+                    startX: firstGeom.startX,
+                    tableWidth: effectiveWidth,
+                    columnDividers: span.columnDividers,
+                    metadata: span.metadata
+                )
+            )
         }
-        flush()
         return blocks
     }
 
@@ -421,12 +445,14 @@ extension HybridMarkdownTextView {
                 return true
             }
 
+            let lockedRegionX = block.startX - textContainerOrigin.x
             activeTableColumnDrag = TableColumnDragState(
                 tableRange: hit.tableRange,
                 tableKey: hit.tableKey,
                 effectiveMode: block.metadata.effectiveMode,
                 columnIndex: hit.columnIndex,
                 startMouseX: point.x,
+                lockedRegionX: lockedRegionX,
                 initialWidths: block.metadata.columnWidths,
                 currentWidths: block.metadata.columnWidths
             )
@@ -444,15 +470,8 @@ extension HybridMarkdownTextView {
         let deltaX = point.x - drag.startMouseX
         let newWidth = max(TableColumnLayout.minDraggedColumnWidth, ceil(drag.initialWidths[drag.columnIndex] + deltaX))
         if abs(newWidth - drag.currentWidths[drag.columnIndex]) >= 1.0 {
-            let widthDelta = newWidth - drag.currentWidths[drag.columnIndex]
             drag.currentWidths[drag.columnIndex] = newWidth
             activeTableColumnDrag = drag
-            // Keep the rightmost column border visible when widening an overflowing table.
-            if drag.columnIndex == drag.currentWidths.count - 1 && widthDelta > 0,
-                let currentOffset = tableScrollOffsets[drag.tableRange.location]
-            {
-                tableScrollOffsets[drag.tableRange.location] = currentOffset + widthDelta
-            }
             onUpdateTableLayoutOverride?(
                 drag.tableKey,
                 TableLayoutOverride(mode: drag.effectiveMode, columnWidths: drag.currentWidths),
@@ -472,6 +491,7 @@ extension HybridMarkdownTextView {
             TableLayoutOverride(mode: drag.effectiveMode, columnWidths: drag.currentWidths),
             true
         )
+        refreshWideTableLayout()
         _ = updateTableHoverState(at: point)
         needsDisplay = true
         return true
