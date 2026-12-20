@@ -29,7 +29,7 @@ extension SSHRemoteTransport {
                 echo "__FOLIO_ERR_NOT_FOUND__" >&2
                 exit 44
             fi
-            cd "$TARGET" || exit 44
+            cd -- "$TARGET" || exit 44
             list_dir() {
                 if [ -z "$1" ]; then D=.; else D="$1"; fi
                 if [ ! -d "$D" ]; then
@@ -46,7 +46,7 @@ extension SSHRemoteTransport {
                             \(Self.documentNameCasePattern(for: fileExtensions))) ;;
                             *) continue ;;
                         esac
-                        STAT=$(stat -c '%Y %s' "$f" 2>/dev/null || stat -f '%m %z' "$f" 2>/dev/null || echo '0 0')
+                        STAT=$(stat -c '%Y %s' -- "$f" 2>/dev/null || stat -f '%m %z' -- "$f" 2>/dev/null || echo '0 0')
                         printf "F\\t%s\\t%s\\n" "$NAME" "$STAT"
                     fi
                 done
@@ -86,7 +86,7 @@ extension SSHRemoteTransport {
                 echo "__FOLIO_ERR_NOT_FOUND__" >&2
                 exit 44
             fi
-            cd "$TARGET" || exit 44
+            cd -- "$TARGET" || exit 44
             if find . -maxdepth 0 -quit 2>/dev/null; then QUIT=-quit; else QUIT=; fi
             probe_dir() {
                 FOUND=0

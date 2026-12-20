@@ -178,7 +178,7 @@ public struct SSHRemoteTransport: RemoteFileTransport {
                     echo "__FOLIO_ERR_NOT_FOUND__" >&2
                     exit 44
                 fi
-                cd "$TARGET" || exit 44
+                cd -- "$TARGET" || exit 44
                 """
             calls = cleanPaths.map { "fetch_file \(Self.shellQuote($0)) \(Self.shellQuote($0))" }.joined(separator: "\n")
         }
@@ -273,7 +273,7 @@ public struct SSHRemoteTransport: RemoteFileTransport {
             rm -f -- "$TMP"
             exit 45
         fi
-        MTIME=$(date -r "$TARGET" +%s 2>/dev/null || stat -c %Y "$TARGET" 2>/dev/null || stat -f %m "$TARGET" 2>/dev/null || date +%s)
+        MTIME=$(date -r -- "$TARGET" +%s 2>/dev/null || stat -c %Y -- "$TARGET" 2>/dev/null || stat -f %m -- "$TARGET" 2>/dev/null || date +%s)
         printf "%s\\n" "$MTIME"
         """
     }

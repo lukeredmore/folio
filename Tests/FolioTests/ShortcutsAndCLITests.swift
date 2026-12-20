@@ -371,4 +371,16 @@ final class ShortcutsAndCLITests: XCTestCase {
         vm.activeTextView?.toggleSidebar(nil)
         XCTAssertTrue(vm.showSidebar)
     }
+
+    func testCLIExtractOpenRequestPreservesExistingLeadingZeroColonFilename() throws {
+        let tempDir = try makeTemporaryDirectory("folio-cli-colon")
+        let colonFile = tempDir.appendingPathComponent("log_12:05")
+        try "log entry\n".write(to: colonFile, atomically: true, encoding: .utf8)
+
+        let req = FolioCLIManager.extractCommandLineOpenRequest(
+            from: ["folio", "log_12:05"],
+            currentDirectoryPath: tempDir.path
+        )
+        XCTAssertEqual(req.paths, [colonFile.standardizedFileURL.path])
+    }
 }

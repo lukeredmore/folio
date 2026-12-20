@@ -774,6 +774,69 @@ final class RemoteWorkspaceTests: XCTestCase {
         XCTAssertTrue(parsedListing.first?.subdirectoryNames.isEmpty ?? false)
         XCTAssertTrue(parsedListing.first?.files.isEmpty ?? false)
     }
+
+    @MainActor
+    func testWriteFetchedEntriesSkipsFileWhoseWriteRevisionAdvancedDuringFetch() throws {
+        let rootDir = try makeTemporaryDirectory("FolioFetchRevisionRace")
+        let mirrorRoot = rootDir.appendingPathComponent("Mirrors", isDirectory: true)
+        let mount = RemoteMountSpec(host: "example.com", remotePath: "/srv/docs", targetKind: .folder)
+        let manager = RemoteWorkspaceManager(
+            transport: MockRemoteTransport(),
+            mirrorRootURL: mirrorRoot,
+            userDefaults: isolatedDefaults()
+        )
+        defer { manager.stopBackgroundSyncLoop() }
+        manager.mounts = [mount]
+
+        let fileURL = manager.localFileURL(for: "note.md", in: mount)
+        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "new local content".write(to: fileURL, atomically: true, encoding: .utf8)
+
+        let snapshotAtFetchStart = manager.latestWriteRevisions
+        manager.latestWriteRevisions[fileURL] = 1
+
+        let staleEntry = RemoteFileEntry(
+            relativePath: "note.md",
+            modificationTimestamp: 1_800_000_000,
+            content: "stale remote content"
+        )
+        let changed = manager.writeFetchedEntries(
+            [staleEntry],
+            for: mount,
+            writeRevisionsAtFetchStart: snapshotAtFetchStart
+        )
+        XCTAssertTrue(changed.isEmpty)
+        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), "new local content")
+    }
+
+    @MainActor
+    func testDeleteRemoteFilePreservesPendingWritesWhenTransportDeleteFails() async throws {
+        let rootDir = try makeTemporaryDirectory("FolioDeletePreservesPending")
+        let mirrorRoot = rootDir.appendingPathComponent("Mirrors", isDirectory: true)
+        let mount = RemoteMountSpec(host: "example.com", remotePath: "/srv/docs", targetKind: .folder)
+        let transport = OrderedPushMockRemoteTransport()
+        transport.simulatedError = RemoteWorkspaceError.connectionFailed(host: "example.com", details: "offline")
+        let manager = RemoteWorkspaceManager(
+            transport: transport,
+            mirrorRootURL: mirrorRoot,
+            userDefaults: isolatedDefaults()
+        )
+        defer { manager.stopBackgroundSyncLoop() }
+        manager.mounts = [mount]
+
+        let fileURL = manager.localFileURL(for: "draft.md", in: mount)
+        await manager.saveRemoteFile(at: fileURL, content: "unsynced offline edits")
+        XCTAssertFalse(manager.pendingWriteQueue.isEmpty)
+
+        do {
+            try await manager.deleteRemoteFile(at: fileURL)
+            XCTFail("Expected deleteRemoteFile to throw when transport fails")
+        } catch {
+            // Expected
+        }
+        XCTAssertFalse(manager.pendingWriteQueue.isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+    }
 }
 
 private final class OrderedPushMockRemoteTransport: RemoteFileTransport, @unchecked Sendable {
