@@ -3,7 +3,16 @@
 set -euo pipefail
 
 ARCHIVE="${1:?usage: install.sh <archive.tar.gz>}"
-ZED_EXTENSIONS_DIR="${ZED_EXTENSIONS_DIR:-${HOME}/Library/Application Support/Zed/extensions}"
+if [[ -z "${ZED_EXTENSIONS_DIR:-}" ]]; then
+  case "$(uname -s)" in
+    Darwin)
+      ZED_EXTENSIONS_DIR="${HOME}/Library/Application Support/Zed/extensions"
+      ;;
+    *)
+      ZED_EXTENSIONS_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}/zed/extensions"
+      ;;
+  esac
+fi
 INSTALL_DIR="${ZED_EXTENSIONS_DIR}/installed/folio-markdown-outline"
 
 rm -rf "${INSTALL_DIR}"

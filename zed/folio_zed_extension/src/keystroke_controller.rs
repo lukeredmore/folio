@@ -301,11 +301,23 @@ fn handle_plain_key(
 
 fn handle_tab_key(source: &str, sel: Range<usize>, shift: bool) -> KeystrokeDecision {
     let len = source.len();
-    let line_start = source[..sel.start].rfind('\n').map_or(0, |idx| idx + 1);
-    let line_end = source[sel.end..]
+    let first_line_start = source[..sel.start].rfind('\n').map_or(0, |idx| idx + 1);
+    let effective_end = if sel.end > sel.start && source.as_bytes().get(sel.end - 1) == Some(&b'\n')
+    {
+        sel.end - 1
+    } else {
+        sel.end
+    };
+    let last_line_end = source[effective_end..]
         .find('\n')
-        .map_or(len, |rel| sel.end + rel);
-    let line_slice = source[line_start..line_end].trim_end_matches('\r');
+        .map_or(len, |rel| effective_end + rel);
+    let block_slice = &source[first_line_start..last_line_end];
+
+    if block_slice.contains('\n') {
+        return handle_multiline_tab_key(source, sel, first_line_start, last_line_end, shift);
+    }
+
+    let line_slice = block_slice.trim_end_matches('\r');
     if shift {
         let strip_len = if line_slice.starts_with("  ") {
             2
@@ -315,10 +327,10 @@ fn handle_tab_key(source: &str, sel: Range<usize>, shift: bool) -> KeystrokeDeci
             0
         };
         if strip_len > 0 {
-            let new_start = sel.start.saturating_sub(strip_len).max(line_start);
+            let new_start = sel.start.saturating_sub(strip_len).max(first_line_start);
             let new_end = sel.end.saturating_sub(strip_len).max(new_start);
             KeystrokeDecision::SourceEdit {
-                edit_range: line_start..(line_start + strip_len),
+                edit_range: first_line_start..(first_line_start + strip_len),
                 replacement: String::new(),
                 post_selection: Some(new_start..new_end),
             }
@@ -335,9 +347,9 @@ fn handle_tab_key(source: &str, sel: Range<usize>, shift: bool) -> KeystrokeDeci
                 let after_digits = trimmed.trim_start_matches(|c: char| c.is_ascii_digit());
                 after_digits.starts_with(". ") || after_digits.starts_with(") ")
             });
-        if is_list_line {
+        if is_list_line || sel.start < sel.end {
             KeystrokeDecision::SourceEdit {
-                edit_range: line_start..line_start,
+                edit_range: first_line_start..first_line_start,
                 replacement: "  ".to_string(),
                 post_selection: Some((sel.start + 2)..(sel.end + 2)),
             }
@@ -347,6 +359,58 @@ fn handle_tab_key(source: &str, sel: Range<usize>, shift: bool) -> KeystrokeDeci
                 replacement: "  ".to_string(),
                 post_selection: Some((sel.start + 2)..(sel.start + 2)),
             }
+        }
+    }
+}
+
+fn handle_multiline_tab_key(
+    source: &str,
+    sel: Range<usize>,
+    first_line_start: usize,
+    last_line_end: usize,
+    shift: bool,
+) -> KeystrokeDecision {
+    let block = &source[first_line_start..last_line_end];
+    let mut replacement = String::with_capacity(block.len() + 16);
+    if shift {
+        let mut first_strip = 0usize;
+        let mut total_strip = 0usize;
+        for (idx, line) in block.split_inclusive('\n').enumerate() {
+            let strip_len = if line.starts_with("  ") {
+                2
+            } else if line.starts_with([' ', '\t']) {
+                1
+            } else {
+                0
+            };
+            if idx == 0 {
+                first_strip = strip_len;
+            }
+            total_strip += strip_len;
+            replacement.push_str(&line[strip_len..]);
+        }
+        if total_strip == 0 {
+            return KeystrokeDecision::HandledNoOp;
+        }
+        let new_start = sel.start.saturating_sub(first_strip).max(first_line_start);
+        let new_end = sel.end.saturating_sub(total_strip).max(new_start);
+        KeystrokeDecision::SourceEdit {
+            edit_range: first_line_start..last_line_end,
+            replacement,
+            post_selection: Some(new_start..new_end),
+        }
+    } else {
+        let mut line_count = 0usize;
+        for line in block.split_inclusive('\n') {
+            line_count += 1;
+            replacement.push_str("  ");
+            replacement.push_str(line);
+        }
+        let added = line_count * 2;
+        KeystrokeDecision::SourceEdit {
+            edit_range: first_line_start..last_line_end,
+            replacement,
+            post_selection: Some((sel.start + 2)..(sel.end + added)),
         }
     }
 }

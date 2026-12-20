@@ -93,44 +93,60 @@ pub fn surrounding_code_span_delimiters(
     content_range: &Range<usize>,
 ) -> Option<(Range<usize>, Range<usize>)> {
     let bytes = source.as_bytes();
-    if content_range.start > bytes.len() || content_range.end > bytes.len() {
+    if content_range.start > content_range.end || content_range.end > bytes.len() {
         return None;
     }
-    let mut open_start = content_range.start;
-    if open_start > 0
-        && content_range.end < bytes.len()
-        && bytes[open_start - 1] == b' '
-        && bytes[content_range.end] == b' '
-        && open_start >= 2
-        && bytes[open_start - 2] == b'`'
-    {
-        open_start -= 1;
+
+    let block_start = source[..content_range.start]
+        .rfind("\n\n")
+        .or_else(|| source[..content_range.start].rfind("\r\n\r\n"))
+        .map_or(0, |idx| idx + 2);
+    let block_end = source[content_range.end..]
+        .find("\n\n")
+        .or_else(|| source[content_range.end..].find("\r\n\r\n"))
+        .map_or(bytes.len(), |rel| content_range.end + rel);
+
+    let mut i = block_start;
+    while i < block_end {
+        if bytes[i] != b'`' {
+            i += 1;
+            continue;
+        }
+        let open_start = i;
+        while i < block_end && bytes[i] == b'`' {
+            i += 1;
+        }
+        let open_end = i;
+        let tick_len = open_end - open_start;
+
+        let mut j = open_end;
+        let mut matched_close: Option<Range<usize>> = None;
+        while j < block_end {
+            if bytes[j] != b'`' {
+                j += 1;
+                continue;
+            }
+            let close_start = j;
+            while j < block_end && bytes[j] == b'`' {
+                j += 1;
+            }
+            if j - close_start == tick_len {
+                matched_close = Some(close_start..j);
+                break;
+            }
+        }
+
+        if let Some(close_range) = matched_close {
+            if open_end <= content_range.start && content_range.end <= close_range.start {
+                return Some((open_start..open_end, close_range));
+            }
+            i = close_range.end;
+        } else {
+            i = open_end;
+        }
     }
-    while open_start > 0 && bytes[open_start - 1] == b'`' {
-        open_start -= 1;
-    }
-    if open_start == content_range.start {
-        return None;
-    }
-    let mut close_end = content_range.end;
-    if close_end < bytes.len()
-        && bytes[close_end] == b' '
-        && close_end + 1 < bytes.len()
-        && bytes[close_end + 1] == b'`'
-    {
-        close_end += 1;
-    }
-    let ticks_start = close_end;
-    while close_end < bytes.len() && bytes[close_end] == b'`' {
-        close_end += 1;
-    }
-    if close_end == ticks_start {
-        return None;
-    }
-    Some((
-        open_start..content_range.start,
-        content_range.end..close_end,
-    ))
+
+    None
 }
 
 /// Percent-decode a URL/data-URI payload string (`%XX` hex sequences).

@@ -334,3 +334,29 @@ fn test_html_inline_highlights_preserve_bold_italic_and_code() {
         .iter()
         .any(|h| h.color.is_some() && h.background_color.is_some()));
 }
+
+#[test]
+fn test_code_fence_header_canvas_width_scales_with_long_language() {
+    let mut ext = FolioZedExtension::new();
+    let doc = "# Title\n\n```objective-c++\nint x = 1;\n```\n";
+    let decs = ext
+        .editor_decorations_for_buffer("Markdown".into(), doc.into(), 0)
+        .unwrap();
+    let header_block = decs
+        .blocks
+        .iter()
+        .find(|b| {
+            b.content
+                .glyph_runs
+                .iter()
+                .any(|g| g.text == "objective-c++")
+        })
+        .expect("Expected CodeFenceHeader block for objective-c++");
+    let quad_width = header_block.content.quads[0].width;
+    assert!(
+        header_block.content.width >= quad_width && quad_width > 120.0,
+        "CanvasElement width ({}) must cover quad width ({}) for long language badges",
+        header_block.content.width,
+        quad_width
+    );
+}

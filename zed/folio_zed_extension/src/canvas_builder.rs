@@ -164,17 +164,18 @@ pub fn block_decoration_to_canvas(
             line_range,
         } if !language.is_empty() => {
             let badge = pack_rgba(accent_rgba.0, accent_rgba.1, accent_rgba.2, accent_rgba.3);
+            let badge_width = (language.len() as f32 * 8.0 + 18.0).max(44.0);
             Some(BlockDecoration {
                 anchor_offset: line_range.start as u32,
                 above: true,
                 height_rows: 1,
                 content: CanvasElement {
-                    width: 120.0,
+                    width: badge_width + 4.0,
                     height: 20.0,
                     quads: vec![CanvasQuad {
                         x: 0.0,
                         y: 2.0,
-                        width: (language.len() as f32 * 8.0 + 18.0).max(44.0),
+                        width: badge_width,
                         height: 16.0,
                         background_color: card_bg,
                         border_color: badge,

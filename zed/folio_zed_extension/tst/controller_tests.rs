@@ -351,3 +351,53 @@ fn test_math_canvas_fraction_y_positions_and_unicode_navigation_and_tab_cursor()
         }
     );
 }
+
+#[test]
+fn test_tab_selection_indent_and_code_span_delimiters_matching() {
+    let plain = |key: &'static str| KeystrokeInput {
+        key,
+        platform: false,
+        control: false,
+        alt: false,
+        shift: false,
+        function: false,
+    };
+    let shift_tab = KeystrokeInput {
+        shift: true,
+        ..plain("tab")
+    };
+
+    // #149: Tab with an active selection on non-list or multi-line text indents lines instead of overwriting.
+    assert_eq!(
+        evaluate_markdown_keystroke("hello world", 0..5, 5, 0, &plain("tab")),
+        KeystrokeDecision::SourceEdit {
+            edit_range: 0..0,
+            replacement: "  ".to_string(),
+            post_selection: Some(2..7),
+        }
+    );
+    assert_eq!(
+        evaluate_markdown_keystroke("line one\nline two", 2..14, 14, 2, &plain("tab")),
+        KeystrokeDecision::SourceEdit {
+            edit_range: 0..17,
+            replacement: "  line one\n  line two".to_string(),
+            post_selection: Some(4..18),
+        }
+    );
+    assert_eq!(
+        evaluate_markdown_keystroke("  line one\n  line two", 4..18, 18, 4, &shift_tab),
+        KeystrokeDecision::SourceEdit {
+            edit_range: 0..21,
+            replacement: "line one\nline two".to_string(),
+            post_selection: Some(2..14),
+        }
+    );
+
+    // #150: surrounding_code_span_delimiters must not false-match prose between separate code spans or mismatched ticks.
+    assert_eq!(surrounding_code_span_delimiters("`a` x `b`", &(4..5)), None);
+    assert_eq!(surrounding_code_span_delimiters("``a`", &(2..3)), None);
+    let padded = "`` `x` ``";
+    let (open, close) = surrounding_code_span_delimiters(padded, &(3..6)).unwrap();
+    assert_eq!(&padded[open], "``");
+    assert_eq!(&padded[close], "``");
+}
