@@ -311,11 +311,12 @@ extension EditorWorkspaceViewModel {
         }
         if let col = columnNumber, col > 1, targetIdx < lines.count {
             let lineText = lines[targetIdx].hasSuffix("\r") ? String(lines[targetIdx].dropLast()) : lines[targetIdx]
-            let targetIndex = lineText.index(
-                lineText.startIndex,
-                offsetBy: col - 1,
-                limitedBy: lineText.endIndex
-            ) ?? lineText.endIndex
+            let targetIndex =
+                lineText.index(
+                    lineText.startIndex,
+                    offsetBy: col - 1,
+                    limitedBy: lineText.endIndex
+                ) ?? lineText.endIndex
             charOffset += lineText.utf16.distance(from: lineText.startIndex, to: targetIndex)
         }
         let clampedOffset = min(charOffset, (markdownText as NSString).length)

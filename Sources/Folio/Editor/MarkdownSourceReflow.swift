@@ -99,7 +99,7 @@ public enum MarkdownSourceReflow {
             if c == 32 || c == 9 {
                 continue
             }
-            if atLinePrefix && c == 62 {  // '>'
+            if atLinePrefix && c == 62 { // '>'
                 continue
             }
             atLinePrefix = false
@@ -117,7 +117,7 @@ public enum MarkdownSourceReflow {
             if c == 32 || c == 9 {
                 continue
             }
-            if atLinePrefix && c == 62 {  // '>'
+            if atLinePrefix && c == 62 { // '>'
                 continue
             }
             atLinePrefix = false
