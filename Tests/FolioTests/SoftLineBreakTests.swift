@@ -194,4 +194,14 @@ final class SoftLineBreakTests: XCTestCase {
         vm.sourceLineWidth = 0
         XCTAssertEqual(makeIsolatedViewModel(defaults: defaults).sourceLineWidth, 0)
     }
+
+    func testMapLocationIgnoresBlockquoteMarkersDuringReflow() {
+        let oldText = "> First line\n> second\n> word" as NSString
+        let newText = "> First line second\n> word" as NSString
+        let oldRange = NSRange(location: 0, length: oldText.length)
+        let wordLoc = oldText.range(of: "word").location + 1
+        let mapped = MarkdownSourceReflow.mapLocation(wordLoc, in: oldText, oldRange: oldRange, to: newText)
+        let newWordLoc = newText.range(of: "word").location + 1
+        XCTAssertEqual(mapped, newWordLoc)
+    }
 }

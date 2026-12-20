@@ -527,12 +527,26 @@ extension LaTeXMathRenderer {
         if openBraces > 0 {
             result.append(String(repeating: "}", count: openBraces))
         }
-        let leftCount = result.components(separatedBy: "\\left").count - 1
-        let rightCount = result.components(separatedBy: "\\right").count - 1
+        let leftCount = countDelimiterCommand("\\left", in: result)
+        let rightCount = countDelimiterCommand("\\right", in: result)
         if leftCount > rightCount {
             result.append(String(repeating: " \\right.", count: leftCount - rightCount))
         }
         return result
+    }
+
+    private static func countDelimiterCommand(_ command: String, in text: String) -> Int {
+        var count = 0
+        var searchStart = text.startIndex
+        while let match = text.range(of: command, range: searchStart..<text.endIndex) {
+            let after = match.upperBound
+            let isFollowedByLetter = after < text.endIndex && text[after].isASCII && text[after].isLetter
+            if !isFollowedByLetter {
+                count += 1
+            }
+            searchStart = after
+        }
+        return count
     }
 
     private static func registerExtraSymbols(_ state: inout SwiftMathState) {

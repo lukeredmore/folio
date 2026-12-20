@@ -98,10 +98,9 @@ public enum LaTeXMacroExpander {
         macros: [String: LaTeXMacroDefinition] = [:]
     ) -> (expandedLatex: String, tag: String?) {
         var localMacros = macros
-        let prevCount = localMacros.count
         var working = LaTeXLexer.stripComments(from: latex)
         working = consumeDefinitions(in: working, into: &localMacros)
-        if localMacros.count != prevCount {
+        if !localMacros.isEmpty {
             registerCustomOperators(from: localMacros)
         }
 

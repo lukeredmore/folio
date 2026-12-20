@@ -155,7 +155,7 @@ public struct DocumentPageLayout: Equatable, Sendable {
         if let fm = parseMarkdownFrontmatter(in: prefix) {
             layout.metadataRange = fm.range
             for (key, value) in fm.pairs {
-                applySingleOption(key: key, value: value, to: &layout)
+                applySingleOption(key: key, value: value, to: &layout, fromYAMLFrontmatter: true)
             }
         }
         let ns = prefix as NSString
@@ -230,7 +230,17 @@ public struct DocumentPageLayout: Equatable, Sendable {
         }
     }
 
-    private static func applySingleOption(key: String, value: String, to layout: inout DocumentPageLayout) {
+    private static func applySingleOption(
+        key: String,
+        value: String,
+        to layout: inout DocumentPageLayout,
+        fromYAMLFrontmatter: Bool = false
+    ) {
+        if fromYAMLFrontmatter,
+            ["width", "height", "top", "left", "right", "bottom", "inner", "outer"].contains(key)
+        {
+            return
+        }
         let lowerVal = value.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         switch key {
         case "a4paper", "a4": layout.paperSize = .a4
@@ -328,7 +338,7 @@ public struct DocumentPageLayout: Equatable, Sendable {
             if let val = Double(numStr), val >= 0 { return CGFloat(val) * factor }
         }
         if let val = Double(s), val >= 0 {
-            return val <= 5.0 ? CGFloat(val) * 72.0 : CGFloat(val)
+            return CGFloat(val)
         }
         return nil
     }

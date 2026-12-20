@@ -179,8 +179,12 @@ extension EditorWorkspaceViewModel {
     ) -> SelectionComment? {
         let trimmedComment = (explicitText ?? activeCommentDraftText)
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        let fullLength = (markdownText as NSString).length
+        let clampedExplicit = explicitRange.map {
+            NSIntersectionRange($0, NSRange(location: 0, length: fullLength))
+        }
         guard !trimmedComment.isEmpty,
-            let range = explicitRange ?? effectiveCommentTargetRange(),
+            let range = clampedExplicit ?? effectiveCommentTargetRange(),
             range.length > 0
         else {
             return nil

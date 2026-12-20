@@ -202,11 +202,22 @@ public enum FolioDocumentKind: String, Equatable, Sendable {
         if prefix.contains("\\documentclass") || prefix.contains("\\begin{document}") || prefix.contains("\\ProvidesPackage") {
             return .latex
         }
-        let trimmed = prefix.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasPrefix("@article{") || trimmed.hasPrefix("@book{") || trimmed.hasPrefix("@inproceedings{")
-            || trimmed.hasPrefix("@misc{") || trimmed.hasPrefix("@techreport{") || trimmed.hasPrefix("@phdthesis{")
-        {
-            return .bibtex
+        let lines = prefix.components(separatedBy: .newlines)
+        for line in lines {
+            let trimmedLine = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmedLine.isEmpty || trimmedLine.hasPrefix("%") {
+                continue
+            }
+            let lowerLine = trimmedLine.lowercased()
+            let bibPrefixes = [
+                "@article{", "@book{", "@inproceedings{", "@incollection{", "@inbook{",
+                "@misc{", "@techreport{", "@phdthesis{", "@mastersthesis{", "@proceedings{",
+                "@manual{", "@unpublished{", "@string{", "@preamble{", "@comment{"
+            ]
+            if bibPrefixes.contains(where: { lowerLine.hasPrefix($0) }) {
+                return .bibtex
+            }
+            break
         }
         return .markdown
     }

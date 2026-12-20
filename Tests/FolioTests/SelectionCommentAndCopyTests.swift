@@ -380,4 +380,18 @@ final class SelectionCommentAndCopyTests: XCTestCase {
         XCTAssertEqual(parsed.count, 1)
         XCTAssertEqual(parsed.first?.commentText, "First paragraph\n\n---\n\n> Quoted suggestion after rule")
     }
+
+    func testDeletedCommentDoesNotReanchorOntoEarlierDuplicateSubstring() {
+        let original = "Keep foo.\n\nDelete foo.\n"
+        let nsOrig = original as NSString
+        let secondFoo = nsOrig.range(of: "foo", options: .backwards)
+        let comment = SelectionComment(
+            range: secondFoo,
+            selectedRawText: "foo",
+            selectedFormattedText: "foo",
+            commentText: "Should be dropped"
+        )
+        let afterDelete = "Keep foo.\n\n"
+        XCTAssertNil(comment.reconciled(from: original, to: afterDelete))
+    }
 }

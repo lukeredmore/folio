@@ -240,4 +240,27 @@ final class PageLayoutAndPrintTests: XCTestCase {
         let pdfData = view.dataWithPDF(inside: view.bounds)
         XCTAssertGreaterThan(pdfData.count, 500, "Print view should produce valid PDF data with rendered decorations")
     }
+
+    func testYAMLFrontmatterIgnoresGenericLayoutKeysAndParsePointsIsContinuous() {
+        let md = """
+            ---
+            title: Slide
+            width: 800
+            height: 600
+            top: 10
+            left: 20
+            ---
+
+            Hello
+            """
+        let layout = DocumentPageLayout.extract(from: md, fileURL: URL(fileURLWithPath: "/tmp/slide.md"))
+        XCTAssertNil(layout.textWidth)
+        XCTAssertNil(layout.textHeight)
+        XCTAssertNil(layout.topMargin)
+        XCTAssertNil(layout.leftMargin)
+
+        XCTAssertEqual(DocumentPageLayout.parsePoints("5") ?? 0, 5.0, accuracy: 0.01)
+        XCTAssertEqual(DocumentPageLayout.parsePoints("6") ?? 0, 6.0, accuracy: 0.01)
+        XCTAssertEqual(DocumentPageLayout.parsePoints("1in") ?? 0, 72.0, accuracy: 0.01)
+    }
 }

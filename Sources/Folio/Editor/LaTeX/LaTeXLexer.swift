@@ -63,9 +63,16 @@ enum LaTeXLexer {
             if unit == 0x0A {
                 inComment = false
             } else if inComment {
-                units[idx] = 0x20
+                if unit != 0x0D {
+                    units[idx] = 0x20
+                }
             } else if unit == 0x5C {
-                idx += 2
+                let next = idx + 1
+                if next < units.count && units[next] != 0x0A && units[next] != 0x0D {
+                    idx += 2
+                } else {
+                    idx += 1
+                }
                 continue
             } else if unit == 0x25 {
                 inComment = true
@@ -124,7 +131,18 @@ enum LaTeXLexer {
         while idx < text.length {
             let ch = text.character(at: idx)
             if ch == 0x5C {
-                idx += 2
+                let next = idx + 1
+                if next < text.length && text.character(at: next) != 0x0A && text.character(at: next) != 0x0D {
+                    idx += 2
+                } else {
+                    idx += 1
+                }
+                continue
+            }
+            if ch == 0x25 {
+                while idx < text.length && text.character(at: idx) != 0x0A {
+                    idx += 1
+                }
                 continue
             }
             if ch == 0x7B {
@@ -224,7 +242,18 @@ enum LaTeXLexer {
         var idx = openBraceIdx + 1
         while idx < chars.count {
             if chars[idx] == "\\" {
-                idx += 2
+                let next = idx + 1
+                if next < chars.count && chars[next] != "\n" && chars[next] != "\r" {
+                    idx += 2
+                } else {
+                    idx += 1
+                }
+                continue
+            }
+            if chars[idx] == "%" {
+                while idx < chars.count && chars[idx] != "\n" {
+                    idx += 1
+                }
                 continue
             }
             if chars[idx] == "{" {

@@ -245,7 +245,12 @@ extension EditorWorkspaceViewModel {
         let currentStdURL = currentFileURL?.standardizedFileURL
         let matchStdURL = match.fileURL.standardizedFileURL
 
-        if (currentFileURL == nil && match.fileURL.path == "/Untitled.md") || (currentStdURL != nil && matchStdURL == currentStdURL) {
+        let isSyntheticUntitled =
+            currentFileURL == nil
+            && (matchStdURL == URL(fileURLWithPath: "/Untitled.md")
+                || (match.fileURL.deletingLastPathComponent().path == "/"
+                    && !FileManager.default.fileExists(atPath: match.fileURL.path)))
+        if isSyntheticUntitled || (currentStdURL != nil && matchStdURL == currentStdURL) {
             let nsStr = markdownText as NSString
             guard NSMaxRange(match.matchRangeInFile) <= nsStr.length else { return }
             let updated = regex.stringByReplacingMatches(

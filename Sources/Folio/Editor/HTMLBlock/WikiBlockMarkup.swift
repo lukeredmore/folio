@@ -169,7 +169,7 @@ enum WikiBlockMarkup {
             var params: [String: String] = [:]
             while i < text.count {
                 let s = text[i]
-                if s == " " || s == "\t" || s == "\n" {
+                if s == " " || s == "\t" || s == "\n" || s == "\r" {
                     i += 1
                 } else if matches("/}}", at: i) {
                     return Head(name: name, params: params, selfClosing: true, end: i + 3)

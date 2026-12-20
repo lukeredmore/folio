@@ -169,7 +169,7 @@ extension EditorWorkspaceViewModel {
     }
 
     private static func stripLaTeXSectionWrapper(_ line: String) -> String {
-        let pattern = #"^\s*\\(?:part|chapter|section|subsection|subsubsection|paragraph|subparagraph)\*?\{(.*)\}\s*$"#
+        let pattern = #"^\s*\\(?:part|chapter|section|subsection|subsubsection|paragraph|subparagraph)\*?\{(.*)\}\s*(?:%.*)?$"#
         if let regex = try? NSRegularExpression(pattern: pattern),
             let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
             let r = Range(match.range(at: 1), in: line)
@@ -188,7 +188,7 @@ extension EditorWorkspaceViewModel {
             return
         }
         let snippet = "\n```\(language)\n\n```\n"
-        insertSnippetAtCursor(snippet, cursorOffsetFromStart: 5 + language.count, summary: "Insert Code Block")
+        insertSnippetAtCursor(snippet, cursorOffsetFromStart: 5 + language.utf16.count, summary: "Insert Code Block")
     }
 
     public func insertMathBlock() {
@@ -214,7 +214,7 @@ extension EditorWorkspaceViewModel {
 
     public func insertHorizontalRule() {
         let snippet = isCurrentDocumentLaTeX ? "\n\\noindent\\rule{\\textwidth}{0.4pt}\n" : "\n---\n"
-        insertSnippetAtCursor(snippet, cursorOffsetFromStart: snippet.count, summary: "Insert Horizontal Rule")
+        insertSnippetAtCursor(snippet, cursorOffsetFromStart: snippet.utf16.count, summary: "Insert Horizontal Rule")
     }
 
     public func insertTable(rows: Int, columns: Int) {
