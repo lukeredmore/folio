@@ -1,11 +1,32 @@
 # Folio
 
-**Folio** is a live hybrid WYSIWYG Markdown & $\text{LaTeX}$ editing suite built on a shared Rust layout engine (`folio_engine`).
+[![macOS 26+](https://img.shields.io/badge/macOS-26%2B%20(Apple%20Silicon)-000000?logo=apple&logoColor=white)](https://github.com/lukeredmore/folio/releases/latest)
+[![Latest Release](https://img.shields.io/github/v/release/lukeredmore/folio?include_prereleases&label=release)](https://github.com/lukeredmore/folio/releases/latest)
+[![Engine: Rust + Swift](https://img.shields.io/badge/engine-Rust%20%2B%20Swift%20%2B%20WASI-orange)](core/folio_engine/README.md)
+
+**Folio** is a fast, native live-WYSIWYG Markdown & $\text{LaTeX}$ editor for macOS and Zed, powered by a shared Rust layout engine (`folio_engine`). Move your cursor onto any formatted line to edit raw Markdown or $\text{LaTeX}$ directly; move off the line to see clean typography, rendered math, diagrams, and tables inline.
+
+## Highlights
+
+- **Active-Line Syntax Folding:** Clean live preview with zero mode-switching—headings, bold/italic, links, task checkboxes, blockquotes, and code fences fold automatically off the active line.
+- **Native OpenType $\text{LaTeX}$ & Academic Writing:** Inline `$ ... $` and display `$$ ... $$` math rendered natively via OpenType `MATH` tables (`SwiftMath`), plus `.tex`/`.bib` project support, document-scoped `\newcommand` / `\DeclareMathOperator`, and outline navigation.
+- **Rich Diagrams & Media:** Inline Mermaid flowcharts/diagrams, SVG, HTML blocks, tables with resizable columns, and local/remote images & GIFs.
+- **Remote SSH Workspaces:** Edit remote folders and files over SSH with an optimistic local mirror, persistent offline write journal, and automatic conflict-safe sync.
+- **Safe Autosave & Infinite Undo:** Debounced disk writes, external-change detection with 3-way merge, and persistent undo history across launches.
+- **Built for Both Native macOS & Zed:** Use **Folio.app** standalone with the `folio` CLI, or install the **Folio Zed Extension** (`folio-markdown-outline`) for WYSIWYG editing inside Zed.
 
 ## Products & Downloads
 
-- **Folio for macOS (`Folio.app`)** — Standalone native macOS Markdown & $\text{LaTeX}$ notebook (`AppKit` + `TextKit` + `SwiftUI`) with live inline syntax folding, custom themes, and automatic rolling updates. [**Download `Folio.dmg`**](https://github.com/lukeredmore/folio/releases/latest/download/Folio.dmg) · [macOS Docs](macos/README.md)
+- **Folio for macOS (`Folio.app`)** — Standalone native macOS Markdown & $\text{LaTeX}$ notebook (`AppKit` + `TextKit` + `SwiftUI`) with live inline syntax folding, custom themes, bundled `folio` CLI, and automatic rolling updates. [**Download `Folio.dmg`**](https://github.com/lukeredmore/folio/releases/latest/download/Folio.dmg) · [macOS Docs](macos/README.md)
 - **Folio Extension for Zed (`folio-markdown-outline`)** — Standalone WASI Preview 2 Zed extension (`extension.wasm`) that replaces Zed's Markdown Preview canvas with the interactive Folio WYSIWYG Markdown & $\text{LaTeX}$ editor on top of [`lukeredmore/zed`](https://github.com/lukeredmore/zed) (the Zed fork with the `v0.8.0` Extension Editor API). [**Download `Zed.dmg` (`lukeredmore/zed`)**](https://github.com/lukeredmore/zed/releases/latest/download/Zed.dmg) · [**Download `folio-markdown-outline.tar.gz`**](https://github.com/lukeredmore/folio/releases/latest/download/folio-markdown-outline.tar.gz) · [Zed Extension Docs](zed/README.md)
+
+### Installing Folio for macOS
+
+1. Download [**`Folio.dmg`**](https://github.com/lukeredmore/folio/releases/latest/download/Folio.dmg) from the latest release and drag **`Folio.app`** to `/Applications`.
+2. **First-launch Gatekeeper note:** Rolling release builds are signed with an Apple Development certificate and are **not yet Apple-notarized**. On first launch, macOS Gatekeeper may warn that the app cannot be verified. To open it:
+   - Control-click **`Folio.app`** in Finder and choose **Open** (or allow it in **System Settings → Privacy & Security**), **or**
+   - Run `xattr -cr /Applications/Folio.app` in Terminal.
+3. *(Optional)* Install the `folio` CLI from inside the app (**Folio → Install `folio` Command Line Tool…**) so you can run `folio path/to/file.md:42:1` from any terminal.
 
 ---
 
