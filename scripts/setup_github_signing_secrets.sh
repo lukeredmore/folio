@@ -77,6 +77,10 @@ SELECTED_INDEX=$((DEFAULT_CHOICE - 1))
 if [[ "$COUNT" -gt 1 ]]; then
   read -r -p "Select identity number [$DEFAULT_CHOICE (newest)]: " CHOICE
   CHOICE="${CHOICE:-$DEFAULT_CHOICE}"
+  if ! [[ "$CHOICE" =~ ^[0-9]+$ ]] || (( CHOICE < 1 || CHOICE > COUNT )); then
+    echo "Error: invalid selection '$CHOICE'. Enter a number between 1 and $COUNT." >&2
+    exit 1
+  fi
   SELECTED_INDEX=$((CHOICE - 1))
 fi
 
@@ -88,6 +92,7 @@ echo "Selected: $SELECTED_NAME"
 echo "  SHA-1:   $SELECTED_SHA1"
 echo "  Expires: $SELECTED_EXPIRES"
 
+umask 077
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 ALL_P12_PATH="$TMP_DIR/all-identities.p12"

@@ -45,7 +45,7 @@ extension EditorSettingsView {
                         .font(.system(size: 11.5, design: .monospaced))
 
                     Text(
-                        "Replaces the start of the `curl` command used to fetch `http://`, `https://`, `sftp://`, and `scp://` images. Add auth cookies (`-b`), headers (`-H`), or paste a browser \"Copy as cURL\" snippet; Folio appends the image URL automatically."
+                        "Replaces the start of the `curl` command used to fetch `http://`, `https://`, `sftp://`, and `scp://` images. Auth headers/cookies are sent only to Trusted Embed Domains (or the host in a pasted \"Copy as cURL\" snippet)."
                     )
                     .font(.system(size: 10.5))
                     .foregroundColor(.secondary)

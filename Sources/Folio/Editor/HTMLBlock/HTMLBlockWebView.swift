@@ -473,6 +473,43 @@ final class HTMLBlockAssetSchemeHandler: NSObject, WKURLSchemeHandler {
         return FileManager.default.fileExists(atPath: resolvedCandidatePath) ? resolvedCandidate : candidate
     }
 
+    nonisolated static let maxLocalAssetBytes = 50 * 1024 * 1024
+
+    /// Reads a local regular file using `O_NONBLOCK` + `fstat` so FIFOs never block and huge files are rejected.
+    nonisolated static func readLocalRegularAsset(at fileURL: URL, maxBytes: Int = maxLocalAssetBytes) -> Data? {
+        let fd = Darwin.open(fileURL.path, O_RDONLY | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        defer { Darwin.close(fd) }
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0,
+            (st.st_mode & S_IFMT) == S_IFREG,
+            st.st_size >= 0,
+            st.st_size <= Int64(maxBytes)
+        else {
+            return nil
+        }
+
+        let expectedBytes = Int(st.st_size)
+        var data = Data()
+        data.reserveCapacity(expectedBytes)
+        var buffer = [UInt8](repeating: 0, count: 65_536)
+        while true {
+            let count = Darwin.read(fd, &buffer, buffer.count)
+            if count > 0 {
+                if data.count + count > maxBytes { return nil }
+                data.append(buffer, count: count)
+            } else if count == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                return nil
+            }
+        }
+        return data
+    }
+
     func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
         let id = ObjectIdentifier(urlSchemeTask)
         if let remoteURL = HTMLBlockPage.proxiedRemoteURL(from: urlSchemeTask.request.url) {
@@ -485,7 +522,7 @@ final class HTMLBlockAssetSchemeHandler: NSObject, WKURLSchemeHandler {
         }
         activeTasks[id] = urlSchemeTask
         Task { [weak self] in
-            let data = await Task.detached(priority: .userInitiated) { try? Data(contentsOf: fileURL) }.value
+            let data = await Task.detached(priority: .userInitiated) { Self.readLocalRegularAsset(at: fileURL) }.value
             guard let self, let task = self.activeTasks.removeValue(forKey: id) else { return }
             guard let data else {
                 task.didFailWithError(URLError(.fileDoesNotExist))
@@ -505,9 +542,15 @@ final class HTMLBlockAssetSchemeHandler: NSObject, WKURLSchemeHandler {
         let cache = FolioMediaImageCache.shared
         let prefix = cache.curlCommandPrefix
         let cookieFile = FolioWebSession.shared.activeCookieFilePath
+        let trustedDomains = FolioWebSession.shared.settings.trustedDomains
         Task { [weak self] in
             let data = await Task.detached(priority: .userInitiated) {
-                FolioMediaImageCache.executeCurlFetch(url: remoteURL, commandPrefix: prefix, cookieFile: cookieFile)
+                FolioMediaImageCache.executeCurlFetch(
+                    url: remoteURL,
+                    commandPrefix: prefix,
+                    cookieFile: cookieFile,
+                    trustedDomains: trustedDomains
+                )
             }.value
             guard let self, let task = self.activeTasks.removeValue(forKey: id) else { return }
             guard let data else {

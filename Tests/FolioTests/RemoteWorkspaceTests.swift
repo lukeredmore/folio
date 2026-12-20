@@ -725,6 +725,55 @@ final class RemoteWorkspaceTests: XCTestCase {
         XCTAssertEqual(resolvedFromLegacy?.mount, mount)
         XCTAssertEqual(resolvedFromLegacy?.relativePath, "draft.md")
     }
+
+    @MainActor
+    func testRemoteMirrorRejectsPathTraversalInEntriesAndListings() throws {
+        let rootDir = try makeTemporaryDirectory("FolioMirrorContainment")
+        let mirrorRoot = rootDir.appendingPathComponent("Mirrors", isDirectory: true)
+        let outsideTargetDir = rootDir.appendingPathComponent("outside-dir", isDirectory: true)
+        let outsideTargetFile = rootDir.appendingPathComponent("outside.md")
+        try FileManager.default.createDirectory(at: outsideTargetDir, withIntermediateDirectories: true)
+        try Data("keep".utf8).write(to: outsideTargetDir.appendingPathComponent("secret.md"))
+
+        let mount = RemoteMountSpec(host: "example.com", remotePath: "/srv/docs", targetKind: .folder)
+        let manager = RemoteWorkspaceManager(
+            transport: MockRemoteTransport(),
+            mirrorRootURL: mirrorRoot,
+            userDefaults: isolatedDefaults()
+        )
+        defer { manager.stopBackgroundSyncLoop() }
+        manager.mounts = [mount]
+
+        // 1. Traversal in writeFetchedEntries must not write outside mirror root.
+        let evilEntry = RemoteFileEntry(
+            relativePath: "../../outside.md",
+            modificationTimestamp: 1_800_000_000,
+            content: "pwned"
+        )
+        let written = manager.writeFetchedEntries([evilEntry], for: mount)
+        XCTAssertTrue(written.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: outsideTargetFile.path))
+        XCTAssertNil(manager.validatedLocalFileURL(for: "../outside.md", in: mount))
+
+        // 2. Traversal in removeMirrorDirectory / applyListing must not delete outside mirror root.
+        let removed = manager.removeMirrorDirectory("../../outside-dir", for: mount)
+        XCTAssertTrue(removed.isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outsideTargetDir.appendingPathComponent("secret.md").path))
+
+        // 3. Transport parsers also reject traversal paths.
+        let parsedSnapshot = SSHRemoteTransport.parseSnapshotOutput(
+            "===FOLIO_FILE===\t../../escape.md\t1800000000\naGVsbG8=\n===FOLIO_END===\n"
+        )
+        XCTAssertTrue(parsedSnapshot.isEmpty)
+
+        let parsedListing = SSHRemoteTransport.parseDirectoryListingOutput(
+            "===FOLIO_MISSING===\t../../outside-dir\n===FOLIO_DIR===\t\nD\t..\nF\t../bad.md\t1800000000 10\n"
+        )
+        XCTAssertEqual(parsedListing.count, 1)
+        XCTAssertEqual(parsedListing.first?.relativePath, "")
+        XCTAssertTrue(parsedListing.first?.subdirectoryNames.isEmpty ?? false)
+        XCTAssertTrue(parsedListing.first?.files.isEmpty ?? false)
+    }
 }
 
 private final class OrderedPushMockRemoteTransport: RemoteFileTransport, @unchecked Sendable {

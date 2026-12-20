@@ -162,18 +162,50 @@ final class RemoteImageUrlAndAuthTests: XCTestCase {
 
         let targetURL = URL(string: "https://media.example.com/img.png")!
         let defaultCmd = FolioMediaImageCache.buildCurlShellCommand(for: targetURL, commandPrefix: "curl")
-        XCTAssertEqual(defaultCmd, "curl -sS -L --fail --max-time 30 'https://media.example.com/img.png'")
+        XCTAssertEqual(
+            defaultCmd,
+            "curl -sS -L --fail --globoff --max-filesize \(FolioMediaImageCache.maxRemoteFetchBytes) --max-time 30 'https://media.example.com/img.png'"
+        )
 
         let copyAsCurlSnippet = """
             curl 'https://internal.example.com/some/page' \\
               -H 'Authorization: Bearer secret_token_42' \\
               -b 'folio_session=secret_token_42'
             """
-        let strippedCmd = FolioMediaImageCache.buildCurlShellCommand(for: targetURL, commandPrefix: copyAsCurlSnippet)
-        XCTAssertEqual(
-            strippedCmd,
-            "curl -H 'Authorization: Bearer secret_token_42'    -b 'folio_session=secret_token_42' -sS -L --fail --max-time 30 'https://media.example.com/img.png'"
+        // Copy-as-cURL auth headers must apply to the originating host or trustedDomains, never unrelated third parties.
+        let sameOriginURL = URL(string: "https://internal.example.com/img.png")!
+        let strippedSameOriginCmd = FolioMediaImageCache.buildCurlShellCommand(
+            for: sameOriginURL,
+            commandPrefix: copyAsCurlSnippet
         )
+        XCTAssertEqual(
+            strippedSameOriginCmd,
+            "curl -H 'Authorization: Bearer secret_token_42'    -b 'folio_session=secret_token_42' -sS -L --fail --globoff --max-filesize \(FolioMediaImageCache.maxRemoteFetchBytes) --max-time 30 'https://internal.example.com/img.png'"
+        )
+
+        let untrustedCmd = FolioMediaImageCache.buildCurlShellCommand(
+            for: targetURL,
+            commandPrefix: copyAsCurlSnippet
+        )
+        XCTAssertFalse(untrustedCmd.contains("secret_token_42"))
+        XCTAssertEqual(
+            untrustedCmd,
+            "curl -sS -L --fail --globoff --max-filesize \(FolioMediaImageCache.maxRemoteFetchBytes) --max-time 30 'https://media.example.com/img.png'"
+        )
+
+        let trustedManualCmd = FolioMediaImageCache.buildCurlShellCommand(
+            for: targetURL,
+            commandPrefix: "curl -b 'session=abc'",
+            trustedDomains: ["example.com"]
+        )
+        XCTAssertTrue(trustedManualCmd.contains("session=abc"))
+
+        let untrustedManualCmd = FolioMediaImageCache.buildCurlShellCommand(
+            for: URL(string: "https://other.invalid/img.png")!,
+            commandPrefix: "curl -b 'session=abc'",
+            trustedDomains: ["example.com"]
+        )
+        XCTAssertFalse(untrustedManualCmd.contains("session=abc"))
     }
 
     @MainActor
@@ -198,7 +230,8 @@ final class RemoteImageUrlAndAuthTests: XCTestCase {
         XCTAssertNotNil(FolioMediaImageCache.shared.image(for: publicBadgeURL))
         XCTAssertNil(FolioMediaImageCache.shared.image(for: restrictedURL))
 
-        // 2. Configure custom curl command with auth cookie via Global Settings property
+        // 2. Configure custom curl command with auth cookie via Global Settings property (scoped to trusted domain)
+        viewModel.trustedEmbedDomains = "127.0.0.1"
         viewModel.mediaCurlCommandPrefix = "curl -b \"folio_session=secret_token_42\""
         XCTAssertEqual(
             defaults.string(forKey: EditorWorkspaceViewModel.mediaCurlCommandPrefixDefaultsKey),

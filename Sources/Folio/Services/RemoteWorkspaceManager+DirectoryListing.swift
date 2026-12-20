@@ -175,11 +175,6 @@ extension RemoteWorkspaceManager {
         return writeFetchedEntries(entries, for: mount)
     }
 
-    func localDirectoryURL(for relativePath: String, in mount: RemoteMountSpec) -> URL {
-        let root = localMirrorDirectory(for: mount).standardizedFileURL
-        return relativePath.isEmpty ? root : root.appendingPathComponent(relativePath, isDirectory: true).standardizedFileURL
-    }
-
     func pendingWriteURLs(for mount: RemoteMountSpec) -> Set<URL> {
         Set(pendingWriteQueue.filter { $0.mountID == mount.id }.map(\.localFileURL))
     }
@@ -187,15 +182,21 @@ extension RemoteWorkspaceManager {
     /// Makes one mirror directory match `listing`, and adds files whose mtime or size changed to `pathsToFetch`.
     func applyListing(_ listing: RemoteDirectoryListing, for mount: RemoteMountSpec, pathsToFetch: inout [String]) -> [URL] {
         let fm = FileManager.default
-        let directoryURL = localDirectoryURL(for: listing.relativePath, in: mount)
+        guard let directoryURL = validatedLocalDirectoryURL(for: listing.relativePath, in: mount, allowRoot: true) else {
+            return []
+        }
         try? fm.createDirectory(at: directoryURL, withIntermediateDirectories: true)
         let pendingURLs = pendingWriteURLs(for: mount)
         let prefix = listing.relativePath.isEmpty ? "" : listing.relativePath + "/"
 
-        let subdirectoryNames = Set(listing.subdirectoryNames.filter { !WorkspaceFileNode.isIgnoredDirectoryName($0) })
+        let subdirectoryNames = Set(
+            listing.subdirectoryNames.filter {
+                !$0.contains("/") && $0 != "." && $0 != ".." && !WorkspaceFileNode.isIgnoredDirectoryName($0)
+            })
         let filter = sidebarFilter(for: mount.id)
         let files = listing.files.filter {
-            WorkspaceFileNode.remoteDocumentExtensions.contains(($0.name as NSString).pathExtension.lowercased())
+            !$0.name.contains("/") && $0.name != "." && $0.name != ".."
+                && WorkspaceFileNode.remoteDocumentExtensions.contains(($0.name as NSString).pathExtension.lowercased())
                 && filter.showsFile(named: $0.name)
         }
         let fileNames = Set(files.map(\.name))
@@ -223,7 +224,7 @@ extension RemoteWorkspaceManager {
         }
 
         for file in files {
-            let fileURL = localFileURL(for: prefix + file.name, in: mount)
+            guard let fileURL = validatedLocalFileURL(for: prefix + file.name, in: mount) else { continue }
             guard !pendingURLs.contains(fileURL) else { continue }
             if Self.mirrorFile(at: fileURL, matches: file) {
                 if fileSyncStatuses[fileURL] != .synced {
@@ -247,7 +248,9 @@ extension RemoteWorkspaceManager {
 
     /// Deletes a mirror directory that is gone from the host, unless it holds an unpushed write.
     func removeMirrorDirectory(_ relativePath: String, for mount: RemoteMountSpec) -> [URL] {
-        let directoryURL = localDirectoryURL(for: relativePath, in: mount)
+        guard let directoryURL = validatedLocalDirectoryURL(for: relativePath, in: mount, allowRoot: false) else {
+            return []
+        }
         let directoryPrefix = directoryURL.path + "/"
         guard !pendingWriteURLs(for: mount).contains(where: { $0.path.hasPrefix(directoryPrefix) }) else { return [] }
 
@@ -281,7 +284,7 @@ extension RemoteWorkspaceManager {
         let pendingURLs = pendingWriteURLs(for: mount)
         var changedURLs: [URL] = []
         for entry in entries {
-            let fileURL = localFileURL(for: entry.relativePath, in: mount)
+            guard let fileURL = validatedLocalFileURL(for: entry.relativePath, in: mount) else { continue }
             guard !pendingURLs.contains(fileURL) else { continue }
 
             if (try? String(contentsOf: fileURL, encoding: .utf8)) != entry.content {

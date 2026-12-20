@@ -93,10 +93,19 @@ public struct FolioWebSessionSettings: Hashable, Sendable {
         text.split(whereSeparator: { $0 == "," || $0.isWhitespace }).map(String.init)
     }
 
+    /// True when `host` matches any normalized domain in `domains` (exact or subdomain).
+    public static func host(_ host: String, matchesDomains domains: [String]) -> Bool {
+        let lowerHost = host.lowercased()
+        return domains.contains { domain in
+            let normalized = domain.trimmingCharacters(in: CharacterSet(charactersIn: " .")).lowercased()
+            return !normalized.isEmpty && (lowerHost == normalized || lowerHost.hasSuffix("." + normalized))
+        }
+    }
+
     /// True for `https` URLs on a trusted domain or one of its subdomains.
     public func isTrusted(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "https", let host = url.host()?.lowercased() else { return false }
-        return trustedDomains.contains { host == $0 || host.hasSuffix("." + $0) }
+        return Self.host(host, matchesDomains: trustedDomains)
     }
 
     /// Embeds load live only when some domain is trusted.

@@ -257,4 +257,27 @@ final class RemoteGIFAndVideoMediaTests: XCTestCase {
         )
         XCTAssertEqual(loadedImage.size, NSSize(width: 64, height: 36))
     }
+
+    func testDecodeAnimatedFramesCapsFrameCount() throws {
+        let frameCount = FolioMediaImageCache.maxAnimatedFrameCount + 25
+        let mutableData = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(mutableData, UTType.gif.identifier as CFString, frameCount, nil) else {
+            XCTFail("Failed to create GIF destination")
+            return
+        }
+        let img = NSImage(size: NSSize(width: 2, height: 2))
+        img.lockFocus()
+        NSColor.systemBlue.setFill()
+        NSBezierPath(rect: NSRect(x: 0, y: 0, width: 2, height: 2)).fill()
+        img.unlockFocus()
+        let cgImage = try XCTUnwrap(img.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let frameProps = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.05]] as CFDictionary
+        for _ in 0..<frameCount {
+            CGImageDestinationAddImage(dest, cgImage, frameProps)
+        }
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+
+        let decoded = try XCTUnwrap(FolioMediaImageCache.decodeAnimatedFrames(from: mutableData as Data))
+        XCTAssertEqual(decoded.frames.count, FolioMediaImageCache.maxAnimatedFrameCount)
+    }
 }

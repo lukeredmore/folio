@@ -290,6 +290,7 @@ public final class EditorPreferencesStore {
             syncWebSession()
             guard !isRestoringState, trustedEmbedDomains != oldValue else { return }
             userDefaults.set(trustedEmbedDomains, forKey: Self.trustedEmbedDomainsDefaultsKey)
+            FolioMediaImageCache.shared.clearRemoteCache()
             notifyPreferenceMutated()
         }
     }

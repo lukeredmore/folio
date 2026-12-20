@@ -470,11 +470,72 @@ public final class RemoteWorkspaceManager: ObservableObject {
         localMirrorDirectory(for: mount)
     }
 
+    /// Sanitizes a mount-relative path, rejecting NUL bytes, `.`, `..`, and empty paths.
+    public nonisolated static func sanitizedMirrorRelativePath(_ rawPath: String) -> String? {
+        guard !rawPath.isEmpty, !rawPath.contains("\0") else { return nil }
+        let components = rawPath.split(separator: "/", omittingEmptySubsequences: true)
+        guard !components.isEmpty else { return nil }
+        for component in components {
+            if component == "." || component == ".." {
+                return nil
+            }
+        }
+        return components.joined(separator: "/")
+    }
+
+    private func isContainedMirrorURL(_ candidate: URL, under root: URL) -> Bool {
+        let rootStd = root.standardizedFileURL.path
+        let candidateStd = candidate.standardizedFileURL.path
+        let rootPrefix = rootStd.hasSuffix("/") ? rootStd : rootStd + "/"
+        guard candidateStd.hasPrefix(rootPrefix) else { return false }
+
+        // Resolve symlinks on the deepest existing ancestor so symlinks inside the mirror cannot escape.
+        var cursor = candidate.standardizedFileURL
+        while !FileManager.default.fileExists(atPath: cursor.path) {
+            let parent = cursor.deletingLastPathComponent()
+            if parent.path == cursor.path { break }
+            cursor = parent
+        }
+        let resolvedRoot = root.resolvingSymlinksInPath().standardizedFileURL.path
+        let resolvedCursor = cursor.resolvingSymlinksInPath().standardizedFileURL.path
+        let resolvedPrefix = resolvedRoot.hasSuffix("/") ? resolvedRoot : resolvedRoot + "/"
+        return resolvedCursor == resolvedRoot || resolvedCursor.hasPrefix(resolvedPrefix)
+    }
+
+    /// Returns a validated local mirror file URL strictly inside `mount`'s mirror root, or `nil` on traversal.
+    public func validatedLocalFileURL(for relativePath: String, in mount: RemoteMountSpec) -> URL? {
+        guard let cleanRel = Self.sanitizedMirrorRelativePath(relativePath) else { return nil }
+        let root = localMirrorDirectory(for: mount).standardizedFileURL
+        let candidate = root.appendingPathComponent(cleanRel, isDirectory: false).standardizedFileURL
+        guard isContainedMirrorURL(candidate, under: root) else { return nil }
+        return candidate
+    }
+
+    /// Returns a validated local mirror directory URL strictly inside `mount`'s mirror root, or `nil` on traversal.
+    func validatedLocalDirectoryURL(for relativePath: String, in mount: RemoteMountSpec, allowRoot: Bool = false) -> URL? {
+        let root = localMirrorDirectory(for: mount).standardizedFileURL
+        if relativePath.isEmpty {
+            return allowRoot ? root : nil
+        }
+        guard let cleanRel = Self.sanitizedMirrorRelativePath(relativePath) else { return nil }
+        let candidate = root.appendingPathComponent(cleanRel, isDirectory: true).standardizedFileURL
+        guard isContainedMirrorURL(candidate, under: root) else { return nil }
+        return candidate
+    }
+
     /// Returns the local mirror URL for a specific relative path inside a mount.
     public func localFileURL(for relativePath: String, in mount: RemoteMountSpec) -> URL {
-        let base = localMirrorDirectory(for: mount)
-        let cleanRel = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        return base.appendingPathComponent(cleanRel, isDirectory: false).standardizedFileURL
+        if let valid = validatedLocalFileURL(for: relativePath, in: mount) {
+            return valid
+        }
+        let base = localMirrorDirectory(for: mount).standardizedFileURL
+        let safeName =
+            relativePath
+            .split(separator: "/")
+            .filter { !$0.isEmpty && $0 != "." && $0 != ".." }
+            .joined(separator: "/")
+        let fallback = safeName.isEmpty ? "_invalid" : safeName
+        return base.appendingPathComponent(fallback, isDirectory: false).standardizedFileURL
     }
 
     /// Resolves which `RemoteMountSpec` and relative path own a given local mirror `URL`, if any.
