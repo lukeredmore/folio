@@ -40,7 +40,12 @@ public struct FolioAnimatedMediaFrames: @unchecked Sendable {
 
 extension FolioMediaImageCache {
 
-    /// Decodes multi-frame animated GIF/APNG/WebP data using ImageIO.
+    public static let maxAnimatedFrameCount = 300
+    public static let maxAnimatedDecodedBytes = 64 * 1024 * 1024
+    public static let maxAnimatedPixelDimension = 1600
+
+    /// Decodes multi-frame animated GIF/APNG/WebP data using ImageIO, bounded by frame count,
+    /// decoded pixel memory budget, and maximum frame dimension.
     /// Returns `nil` for single-frame static images.
     public static func decodeAnimatedFrames(from data: Data) -> FolioAnimatedMediaFrames? {
         guard !data.isEmpty,
@@ -51,15 +56,38 @@ extension FolioMediaImageCache {
         let frameCount = CGImageSourceGetCount(source)
         guard frameCount > 1 else { return nil }
 
+        let cappedCount = min(frameCount, maxAnimatedFrameCount)
         var frames: [NSImage] = []
         var durations: [TimeInterval] = []
-        frames.reserveCapacity(frameCount)
-        durations.reserveCapacity(frameCount)
+        frames.reserveCapacity(cappedCount)
+        durations.reserveCapacity(cappedCount)
+        var decodedBytes = 0
 
-        for index in 0..<frameCount {
-            guard let cgImage = CGImageSourceCreateImageAtIndex(source, index, nil) else {
-                continue
+        for index in 0..<cappedCount {
+            let props = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
+            let pixelWidth = (props?[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+            let pixelHeight = (props?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+            let needsDownsample = max(pixelWidth, pixelHeight) > maxAnimatedPixelDimension
+
+            let cgImage: CGImage?
+            if needsDownsample {
+                let thumbOptions: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceThumbnailMaxPixelSize: maxAnimatedPixelDimension,
+                    kCGImageSourceCreateThumbnailWithTransform: true
+                ]
+                cgImage = CGImageSourceCreateThumbnailAtIndex(source, index, thumbOptions as CFDictionary)
+            } else {
+                cgImage = CGImageSourceCreateImageAtIndex(source, index, nil)
             }
+            guard let cgImage else { continue }
+
+            let frameBytes = cgImage.width * cgImage.height * 4
+            if !frames.isEmpty && decodedBytes + frameBytes > maxAnimatedDecodedBytes {
+                break
+            }
+            decodedBytes += frameBytes
+
             let size = NSSize(width: cgImage.width, height: cgImage.height)
             frames.append(NSImage(cgImage: cgImage, size: size))
             durations.append(frameDelay(at: index, in: source))

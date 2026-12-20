@@ -136,25 +136,42 @@ extension SSHRemoteTransport {
             files = []
         }
 
+        func isSafeRelativeDirectory(_ path: String) -> Bool {
+            if path.isEmpty { return true }
+            return !path.hasPrefix("/") && RemoteWorkspaceManager.sanitizedMirrorRelativePath(path) != nil
+        }
+
+        func isSafeEntryName(_ name: String) -> Bool {
+            !name.isEmpty && !name.contains("/") && !name.contains("\0") && name != "." && name != ".."
+        }
+
         for line in output.components(separatedBy: "\n") {
             let parts = line.components(separatedBy: "\t")
             switch parts.first {
             case "===FOLIO_DIR===" where parts.count >= 2:
                 finishCurrent()
-                currentPath = parts.dropFirst().joined(separator: "\t")
+                let dirPath = parts.dropFirst().joined(separator: "\t")
+                currentPath = isSafeRelativeDirectory(dirPath) ? dirPath : nil
             case "===FOLIO_MISSING===" where parts.count >= 2:
                 finishCurrent()
-                listings.append(
-                    RemoteDirectoryListing(
-                        relativePath: parts.dropFirst().joined(separator: "\t"),
-                        exists: false,
-                        subdirectoryNames: [],
-                        files: []
-                    ))
+                let missingPath = parts.dropFirst().joined(separator: "\t")
+                if isSafeRelativeDirectory(missingPath) && !missingPath.isEmpty {
+                    listings.append(
+                        RemoteDirectoryListing(
+                            relativePath: missingPath,
+                            exists: false,
+                            subdirectoryNames: [],
+                            files: []
+                        ))
+                }
             case "D" where parts.count >= 2 && currentPath != nil:
-                subdirectories.append(parts.dropFirst().joined(separator: "\t"))
+                let name = parts.dropFirst().joined(separator: "\t")
+                if isSafeEntryName(name) {
+                    subdirectories.append(name)
+                }
             case "F" where parts.count >= 3 && currentPath != nil:
                 let name = parts.dropFirst().dropLast().joined(separator: "\t")
+                guard isSafeEntryName(name) else { continue }
                 let stat = parts[parts.count - 1].split(separator: " ")
                 let mtime = stat.first.flatMap { TimeInterval($0) } ?? 0
                 let size = stat.count > 1 ? Int(stat[1]) ?? 0 : 0

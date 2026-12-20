@@ -105,14 +105,22 @@ extension FolioMediaImageCache {
         return nil
     }
 
+    /// Maximum response size accepted by `curl` (50 MiB).
+    public static let maxRemoteFetchBytes = 50 * 1024 * 1024
+
     /// Builds the shell command executed by `/bin/sh -c` for fetching `url` using `commandPrefix`,
     /// optional SSH credentials (`--key` and `-u`) from `sshAuth`, and the session cookie file
     /// (`-b`) for `http(s)` URLs when `cookieFile` is set.
+    ///
+    /// Custom `curl` auth prefixes (headers/cookies/credentials) are scoped to `trustedDomains`
+    /// or the origin host extracted from a pasted "Copy as cURL" snippet so credentials are not
+    /// leaked to unrelated third-party image hosts.
     public static func buildCurlShellCommand(
         for url: URL,
         commandPrefix: String,
         sshAuth: FolioMediaSSHAuthConfig = .disabled,
-        cookieFile: String? = nil
+        cookieFile: String? = nil,
+        trustedDomains: [String] = []
     ) -> String {
         var normalizedPrefix =
             commandPrefix
@@ -130,35 +138,86 @@ extension FolioMediaImageCache {
         } else if normalizedPrefix.hasPrefix("-") {
             normalizedPrefix = "curl \(normalizedPrefix)"
         }
-        normalizedPrefix = stripChromeCopyAsCurlLeadingURL(from: normalizedPrefix)
+        let stripped = stripChromeCopyAsCurlLeadingURL(from: normalizedPrefix)
+        normalizedPrefix = stripped.prefix
+
+        if shouldScopeCustomPrefix(normalizedPrefix, originHost: stripped.originHost),
+            !isHostAuthorizedForCustomPrefix(
+                url: url,
+                originHost: stripped.originHost,
+                trustedDomains: trustedDomains,
+                sshAuth: sshAuth
+            )
+        {
+            normalizedPrefix = defaultCurlCommandPrefix
+        }
 
         let sshFlags = buildSSHAuthCurlFlags(
             for: url,
             normalizedPrefix: normalizedPrefix,
             sshAuth: sshAuth
         )
-        let cookieFlags = buildCookieFileCurlFlags(for: url, normalizedPrefix: normalizedPrefix, cookieFile: cookieFile)
+        let cookieFlags = buildCookieFileCurlFlags(
+            for: url,
+            originalPrefix: commandPrefix,
+            normalizedPrefix: normalizedPrefix,
+            cookieFile: cookieFile
+        )
         let escapedURL = "'" + url.absoluteString.replacingOccurrences(of: "'", with: "'\\''") + "'"
-        return "\(normalizedPrefix)\(sshFlags)\(cookieFlags) -sS -L --fail --max-time 30 \(escapedURL)"
+        return "\(normalizedPrefix)\(sshFlags)\(cookieFlags) -sS -L --fail --globoff --max-filesize \(maxRemoteFetchBytes) --max-time 30 \(escapedURL)"
+    }
+
+    private static func shouldScopeCustomPrefix(_ prefix: String, originHost: String?) -> Bool {
+        if originHost != nil { return true }
+        let padded = " \(prefix) "
+        return padded.contains(" -H ") || padded.contains(" --header ") || padded.contains(" -b ")
+            || padded.contains(" --cookie ") || padded.contains(" -u ") || padded.contains(" --user ")
+            || padded.contains(" --oauth2-bearer ") || padded.contains(" --netrc")
+    }
+
+    private static func isHostAuthorizedForCustomPrefix(
+        url: URL,
+        originHost: String?,
+        trustedDomains: [String],
+        sshAuth: FolioMediaSSHAuthConfig
+    ) -> Bool {
+        if sshAuth.isEnabled, isSSHFamilyURL(url), hasConfiguredSSHMount(for: url, config: sshAuth) {
+            return true
+        }
+        guard let targetHost = url.host?.trimmingCharacters(in: .whitespacesAndNewlines), !targetHost.isEmpty else {
+            return false
+        }
+        if let originHost, targetHost.caseInsensitiveCompare(originHost) == .orderedSame {
+            return true
+        }
+        return FolioWebSessionSettings.host(targetHost, matchesDomains: trustedDomains)
     }
 
     /// ` -b '<cookieFile>'` for `http(s)` URLs, unless the prefix already sends cookies. curl
     /// reads the file without writing it, and sends each cookie only to its own domain.
-    static func buildCookieFileCurlFlags(for url: URL, normalizedPrefix: String, cookieFile: String?) -> String {
+    static func buildCookieFileCurlFlags(
+        for url: URL,
+        originalPrefix: String,
+        normalizedPrefix: String,
+        cookieFile: String?
+    ) -> String {
         guard let cookieFile, !cookieFile.isEmpty, ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return "" }
-        let padded = " \(normalizedPrefix) "
-        guard !padded.contains(" -b "), !padded.contains(" --cookie ") else { return "" }
+        let paddedOriginal = " \(originalPrefix) "
+        let paddedNormalized = " \(normalizedPrefix) "
+        guard !paddedOriginal.contains(" -b "), !paddedOriginal.contains(" --cookie "),
+            !paddedNormalized.contains(" -b "), !paddedNormalized.contains(" --cookie ")
+        else { return "" }
         return " -b '\(cookieFile.replacingOccurrences(of: "'", with: "'\\''"))'"
     }
 
     private static let chromeCopyAsCurlLeadingURLRegex = try! NSRegularExpression(
-        pattern: #"^(curl(?:\.exe)?)\s+(?:'https?://[^']+'|"https?://[^"]+"|https?://\S+)\s*(.*)$"#,
+        pattern: #"^(curl(?:\.exe)?)\s+(?:'(https?://[^']+)'|"(https?://[^"]+)"|(https?://\S+))\s*(.*)$"#,
         options: [.caseInsensitive]
     )
 
     /// If a user pasted a full browser "Copy as cURL" snippet (`curl 'https://example.com/...' -H ...`),
-    /// strips the positional URL right after `curl` so only the requested image URL is fetched.
-    private static func stripChromeCopyAsCurlLeadingURL(from prefix: String) -> String {
+    /// strips the positional URL right after `curl` and returns its host so auth headers stay scoped.
+    private static func stripChromeCopyAsCurlLeadingURL(from prefix: String) -> (prefix: String, originHost: String?) {
         guard
             let match = chromeCopyAsCurlLeadingURLRegex.firstMatch(
                 in: prefix,
@@ -166,13 +225,19 @@ extension FolioMediaImageCache {
                 range: NSRange(prefix.startIndex..., in: prefix)
             ),
             let cmdRange = Range(match.range(at: 1), in: prefix),
-            let restRange = Range(match.range(at: 2), in: prefix)
+            let restRange = Range(match.range(at: 5), in: prefix)
         else {
-            return prefix
+            return (prefix, nil)
         }
+        let capturedURL: String? = (2...4).lazy.compactMap { group -> String? in
+            let nsRange = match.range(at: group)
+            guard nsRange.location != NSNotFound, let range = Range(nsRange, in: prefix) else { return nil }
+            return String(prefix[range])
+        }.first
+        let originHost = capturedURL.flatMap { URL(string: $0)?.host }
         let cmd = String(prefix[cmdRange])
         let rest = String(prefix[restRange]).trimmingCharacters(in: .whitespacesAndNewlines)
-        return rest.isEmpty ? cmd : "\(cmd) \(rest)"
+        return (rest.isEmpty ? cmd : "\(cmd) \(rest)", originHost)
     }
 
     func triggerRemoteFetchIfNeeded(url: URL, cacheKey: String) {
@@ -189,10 +254,17 @@ extension FolioMediaImageCache {
         let sshAuth = _sshAuthConfig
         lock.unlock()
         let cookieFile = FolioWebSession.shared.activeCookieFilePath
+        let trustedDomains = FolioWebSession.shared.settings.trustedDomains
 
         remoteFetchQueue.addOperation { [weak self] in
             guard let self = self else { return }
-            let data = Self.executeCurlFetch(url: url, commandPrefix: prefix, sshAuth: sshAuth, cookieFile: cookieFile)
+            let data = Self.executeCurlFetch(
+                url: url,
+                commandPrefix: prefix,
+                sshAuth: sshAuth,
+                cookieFile: cookieFile,
+                trustedDomains: trustedDomains
+            )
             let loadedImage = data.flatMap { self.decodeRemoteImageData($0, url: url) }
 
             self.lock.lock()
@@ -289,13 +361,15 @@ extension FolioMediaImageCache {
         url: URL,
         commandPrefix: String,
         sshAuth: FolioMediaSSHAuthConfig = .disabled,
-        cookieFile: String? = nil
+        cookieFile: String? = nil,
+        trustedDomains: [String] = []
     ) -> Data? {
         let shellCommand = buildCurlShellCommand(
             for: url,
             commandPrefix: commandPrefix,
             sshAuth: sshAuth,
-            cookieFile: cookieFile
+            cookieFile: cookieFile,
+            trustedDomains: trustedDomains
         )
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")

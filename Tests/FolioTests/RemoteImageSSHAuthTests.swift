@@ -44,12 +44,20 @@ final class RemoteImageSSHAuthTests: XCTestCase {
             targetKind: .folder,
             identityFile: keyFile.path
         )
+        let devboxMount = RemoteMountSpec(
+            host: "devbox.internal",
+            user: "deploy",
+            port: 2222,
+            remotePath: "~/diagrams",
+            targetKind: .folder,
+            identityFile: keyFile.path
+        )
 
         let sshConfig = FolioMediaSSHAuthConfig(
             isEnabled: true,
             identityFile: nil,
             user: nil,
-            mounts: [mount]
+            mounts: [mount, devboxMount]
         )
 
         let cmd = FolioMediaImageCache.buildCurlShellCommand(
@@ -59,7 +67,7 @@ final class RemoteImageSSHAuthTests: XCTestCase {
         )
         XCTAssertEqual(
             cmd,
-            "curl -u 'deploy:' --key '\(keyFile.path)' --pubkey '\(pubFile.path)' -sS -L --fail --max-time 30 'sftp://files.example.com/var/media/architecture.png'"
+            "curl -u 'deploy:' --key '\(keyFile.path)' --pubkey '\(pubFile.path)' -sS -L --fail --globoff --max-filesize \(FolioMediaImageCache.maxRemoteFetchBytes) --max-time 30 'sftp://files.example.com/var/media/architecture.png'"
         )
 
         // URL with its own username ("alice") should prefer the URL username while still using the mount's SSH key
@@ -70,7 +78,7 @@ final class RemoteImageSSHAuthTests: XCTestCase {
         )
         XCTAssertEqual(
             scpCmd,
-            "curl -u 'alice:' --key '\(keyFile.path)' --pubkey '\(pubFile.path)' -sS -L --fail --max-time 30 'scp://alice@devbox.internal/~/diagrams/flow.svg'"
+            "curl -u 'alice:' --key '\(keyFile.path)' --pubkey '\(pubFile.path)' -sS -L --fail --globoff --max-filesize \(FolioMediaImageCache.maxRemoteFetchBytes) --max-time 30 'scp://alice@devbox.internal/~/diagrams/flow.svg'"
         )
 
         // When curlCommandPrefix already contains -u or --key, do not duplicate them
@@ -81,8 +89,28 @@ final class RemoteImageSSHAuthTests: XCTestCase {
         )
         XCTAssertEqual(
             manualPrefixCmd,
-            "curl -u custom: --key /custom/key -sS -L --fail --max-time 30 'sftp://files.example.com/var/media/architecture.png'"
+            "curl -u custom: --key /custom/key -sS -L --fail --globoff --max-filesize \(FolioMediaImageCache.maxRemoteFetchBytes) --max-time 30 'sftp://files.example.com/var/media/architecture.png'"
         )
+
+        // HTTP(S) URLs must never receive SSH -u or --key flags even when sshAuth is enabled.
+        let httpsURL = try XCTUnwrap(URL(string: "https://thirdparty.example/logo.png"))
+        let httpsCmd = FolioMediaImageCache.buildCurlShellCommand(
+            for: httpsURL,
+            commandPrefix: "curl",
+            sshAuth: sshConfig
+        )
+        XCTAssertEqual(
+            httpsCmd,
+            "curl -sS -L --fail --globoff --max-filesize \(FolioMediaImageCache.maxRemoteFetchBytes) --max-time 30 'https://thirdparty.example/logo.png'"
+        )
+
+        // Unconfigured SSH hosts must not receive SSH flags or trigger fallback /usr/bin/ssh.
+        let unconfiguredSSH = try XCTUnwrap(URL(string: "ssh://attacker.example/secret.png"))
+        XCTAssertEqual(
+            FolioMediaImageCache.buildSSHAuthCurlFlags(for: unconfiguredSSH, normalizedPrefix: "curl", sshAuth: sshConfig),
+            ""
+        )
+        XCTAssertNil(FolioMediaImageCache.executeSSHFallbackFetch(url: unconfiguredSSH, sshAuth: sshConfig))
     }
 
     @MainActor

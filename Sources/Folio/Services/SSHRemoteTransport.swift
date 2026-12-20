@@ -75,8 +75,20 @@ public struct SSHRemoteTransport: RemoteFileTransport {
     }
 
     package func controlSocketPath(for mount: RemoteMountSpec) -> String {
-        let rawKey = "\(mount.sshDestination):\(mount.port ?? 22)"
+        let normalizedIdentity = (mount.identityFile ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawKey = "\(mount.sshDestination):\(mount.port ?? 22):\(normalizedIdentity)"
         let hash = SHA256.hash(data: Data(rawKey.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+        let socketDir = FolioAppIdentity.current.sshControlSocketDirectory()
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: socketDir.path) {
+            try? fm.createDirectory(
+                at: socketDir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+        } else {
+            try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: socketDir.path)
+        }
         return FolioAppIdentity.current.sshControlSocketPath(hash: hash)
     }
 
@@ -226,10 +238,12 @@ public struct SSHRemoteTransport: RemoteFileTransport {
                         details: "Remote file '\(relPath)' is not valid UTF-8"
                     )
                 }
-                if !relPath.isEmpty {
+                if let sanitizedRel = RemoteWorkspaceManager.sanitizedMirrorRelativePath(relPath),
+                    !relPath.hasPrefix("/")
+                {
                     entries.append(
                         RemoteFileEntry(
-                            relativePath: relPath,
+                            relativePath: sanitizedRel,
                             modificationTimestamp: mtime,
                             content: text
                         ))

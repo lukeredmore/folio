@@ -82,7 +82,7 @@ Dev builds launched via Bazel display the **DEV**-badged app icon in the macOS D
 | Preferences | `~/Library/Preferences/app.folio.macos.plist` | `~/Library/Preferences/app.folio.macos.dev.plist` |
 | CLI open queue | `~/Library/Application Support/Folio/` | `~/Library/Application Support/Folio-app.folio.macos.dev/` |
 | Remote mirrors | `~/Library/Caches/FolioRemoteMirrors` | `~/Library/Caches/FolioRemoteMirrors-app.folio.macos.dev` |
-| SSH control sockets | `/tmp/folio-ssh-<hash>.sock` | `/tmp/folio-ssh-app.folio.macos.dev-<hash>.sock` |
+| SSH control sockets | `$TMPDIR/f-ssh/<hash>.sock` | `$TMPDIR/f-ssh-dev/<hash>.sock` |
 | `folio` command | Installed on first launch | Not installed on launch; the menu item installs `folio-dev` |
 | Updates | Checked and installed | Never installed |
 | Document types | `LSHandlerRank` `Alternate` | `LSHandlerRank` `None` |

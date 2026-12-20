@@ -22,7 +22,7 @@ final class AppIdentityTests: XCTestCase {
         XCTAssertEqual(release.cliQueueFileURL(in: support).path, "/Users/me/Library/Application Support/Folio/cli_open_requests.txt")
         XCTAssertEqual(release.remoteMirrorRootURL(in: caches).path, "/Users/me/Library/Caches/FolioRemoteMirrors")
         XCTAssertEqual(release.remoteMediaDirectory(in: temp).path, "/private/var/folders/xy/T/folio-remote-media")
-        XCTAssertEqual(release.sshControlSocketPath(hash: "abc123"), "/tmp/folio-ssh-abc123.sock")
+        XCTAssertEqual(release.sshControlSocketPath(hash: "abc123", in: temp), "/private/var/folders/xy/T/f-ssh/abc123.sock")
         XCTAssertEqual(release.cliCommandName, "folio")
         XCTAssertEqual(release.signpostSubsystem, "app.folio.macos")
     }
@@ -40,7 +40,7 @@ final class AppIdentityTests: XCTestCase {
         )
         XCTAssertEqual(dev.remoteMirrorRootURL(in: caches).path, "/Users/me/Library/Caches/FolioRemoteMirrors-app.folio.macos.dev")
         XCTAssertEqual(dev.remoteMediaDirectory(in: temp).path, "/private/var/folders/xy/T/folio-remote-media-app.folio.macos.dev")
-        XCTAssertEqual(dev.sshControlSocketPath(hash: "abc123"), "/tmp/folio-ssh-app.folio.macos.dev-abc123.sock")
+        XCTAssertEqual(dev.sshControlSocketPath(hash: "abc123", in: temp), "/private/var/folders/xy/T/f-ssh-dev/abc123.sock")
         XCTAssertEqual(dev.cliCommandName, "folio-dev")
         XCTAssertEqual(dev.signpostSubsystem, "app.folio.macos.dev")
 
@@ -60,10 +60,12 @@ final class AppIdentityTests: XCTestCase {
             FolioCLIManager.defaultQueueFileURL.path.contains("/Folio-\(current.bundleIdentifier)/"),
             FolioCLIManager.defaultQueueFileURL.path
         )
-        XCTAssertTrue(
-            SSHRemoteTransport().controlSocketPath(for: RemoteMountSpec(host: "example.com", remotePath: "/srv"))
-                .hasPrefix("/tmp/folio-ssh-\(current.bundleIdentifier)-")
-        )
+        let transport = SSHRemoteTransport()
+        let sockA = transport.controlSocketPath(for: RemoteMountSpec(host: "example.com", remotePath: "/srv", identityFile: "/tmp/keyA"))
+        let sockB = transport.controlSocketPath(for: RemoteMountSpec(host: "example.com", remotePath: "/srv", identityFile: "/tmp/keyB"))
+        XCTAssertFalse(sockA.hasPrefix("/tmp/"))
+        XCTAssertLessThan(sockA.utf8.count, 104, "SSH ControlPath must stay under macOS UNIX_PATH_MAX")
+        XCTAssertNotEqual(sockA, sockB, "Different identityFile values must produce distinct control sockets")
     }
 
     func testDevBuildsNeverInstallTheReleaseLauncher() throws {

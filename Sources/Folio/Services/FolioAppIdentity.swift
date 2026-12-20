@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Names the state that one build of Folio owns, derived from its bundle ID.
@@ -63,7 +64,26 @@ public struct FolioAppIdentity: Equatable, Sendable {
         temporaryDirectory.appendingPathComponent(scopedName("folio-remote-media"), isDirectory: true)
     }
 
-    public func sshControlSocketPath(hash: String) -> String {
-        "/tmp/\(scopedName("folio-ssh"))-\(hash).sock"
+    public func sshControlSocketDirectory(
+        in temporaryDirectory: URL = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+    ) -> URL {
+        // Keep directory name short so the full Unix socket path stays below macOS UNIX_PATH_MAX (104 bytes).
+        let dirName: String
+        if isRelease {
+            dirName = "f-ssh"
+        } else if bundleIdentifier == Self.devBundleIdentifier {
+            dirName = "f-ssh-dev"
+        } else {
+            let digest = SHA256.hash(data: Data(bundleIdentifier.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
+            dirName = "f-ssh-\(digest)"
+        }
+        return temporaryDirectory.appendingPathComponent(dirName, isDirectory: true)
+    }
+
+    public func sshControlSocketPath(
+        hash: String,
+        in temporaryDirectory: URL = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+    ) -> String {
+        sshControlSocketDirectory(in: temporaryDirectory).appendingPathComponent("\(hash).sock").path
     }
 }

@@ -73,8 +73,16 @@ extension FolioMediaImageCache {
         return scheme == "sftp" || scheme == "scp" || scheme == "ssh"
     }
 
+    /// True when `url` has a host matching at least one configured `RemoteMountSpec`.
+    public static func hasConfiguredSSHMount(for url: URL, config: FolioMediaSSHAuthConfig) -> Bool {
+        guard let urlHost = url.host?.trimmingCharacters(in: .whitespacesAndNewlines), !urlHost.isEmpty else {
+            return false
+        }
+        return config.mounts.contains { $0.host.caseInsensitiveCompare(urlHost) == .orderedSame }
+    }
+
     /// Resolves the effective SSH user, identity key file, port, and host for `url` using
-    /// explicit overrides, a host-matched (or primary) `RemoteMountSpec`, or standard `~/.ssh` keys.
+    /// explicit overrides, a host-matched `RemoteMountSpec`, or standard `~/.ssh` keys.
     public static func resolveSSHAuth(
         for url: URL,
         config: FolioMediaSSHAuthConfig
@@ -82,12 +90,11 @@ extension FolioMediaImageCache {
         let urlHost = url.host?.trimmingCharacters(in: .whitespacesAndNewlines)
         let matchedMount: RemoteMountSpec?
         if let urlHost, !urlHost.isEmpty {
-            matchedMount =
-                config.mounts.first(where: {
-                    $0.host.caseInsensitiveCompare(urlHost) == .orderedSame
-                }) ?? config.mounts.first
+            matchedMount = config.mounts.first(where: {
+                $0.host.caseInsensitiveCompare(urlHost) == .orderedSame
+            })
         } else {
-            matchedMount = config.mounts.first
+            matchedMount = nil
         }
 
         let urlUser = url.user?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -109,13 +116,15 @@ extension FolioMediaImageCache {
     }
 
     /// Builds the `curl` CLI flags (`-u '<user>:' --key '<identityFile>' [--pubkey '<pub>']`)
-    /// when `sshAuth.isEnabled` is true.
+    /// when `sshAuth.isEnabled` is true, `url` is an SSH-family URL, and its host matches a configured mount.
     public static func buildSSHAuthCurlFlags(
         for url: URL,
         normalizedPrefix: String,
         sshAuth: FolioMediaSSHAuthConfig
     ) -> String {
-        guard sshAuth.isEnabled else { return "" }
+        guard sshAuth.isEnabled, isSSHFamilyURL(url), hasConfiguredSSHMount(for: url, config: sshAuth) else {
+            return ""
+        }
         let resolved = resolveSSHAuth(for: url, config: sshAuth)
         var flags: [String] = []
 
@@ -162,6 +171,9 @@ extension FolioMediaImageCache {
         url: URL,
         sshAuth: FolioMediaSSHAuthConfig
     ) -> Data? {
+        guard sshAuth.isEnabled, isSSHFamilyURL(url), hasConfiguredSSHMount(for: url, config: sshAuth) else {
+            return nil
+        }
         let resolved = resolveSSHAuth(for: url, config: sshAuth)
         guard let host = resolved.host, !host.isEmpty else { return nil }
 

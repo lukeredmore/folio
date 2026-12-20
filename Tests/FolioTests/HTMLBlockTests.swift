@@ -501,4 +501,16 @@ final class HTMLBlockTests: XCTestCase {
         textView.removeFromSuperview()
         XCTAssertTrue(textView.htmlBlockOverlays.isEmpty, "Detaching textView from window must tear down HTMLBlockWebView overlays")
     }
+
+    func testReadLocalRegularAssetRejectsFIFOAndOversizedFiles() throws {
+        let dir = try makeTemporaryDirectory("folio-html-asset-safety")
+        let regularURL = dir.appendingPathComponent("ok.txt")
+        try Data("hello".utf8).write(to: regularURL)
+        XCTAssertEqual(HTMLBlockAssetSchemeHandler.readLocalRegularAsset(at: regularURL), Data("hello".utf8))
+        XCTAssertNil(HTMLBlockAssetSchemeHandler.readLocalRegularAsset(at: regularURL, maxBytes: 4))
+
+        let fifoURL = dir.appendingPathComponent("pipe.fifo")
+        XCTAssertEqual(Darwin.mkfifo(fifoURL.path, 0o600), 0)
+        XCTAssertNil(HTMLBlockAssetSchemeHandler.readLocalRegularAsset(at: fifoURL))
+    }
 }

@@ -303,12 +303,15 @@ def main():
     gfm_spec_txt = ""
     gfm_extensions_txt = ""
 
+    cmark_root = cmark_dir.resolve() if cmark_dir is not None else None
+
     with tarfile.open(fileobj=io.BytesIO(cmark_tar_bytes), mode="r:gz") as tf:
         for member in tf.getmembers():
             if not member.isfile():
                 continue
-            parts = Path(member.name).parts
-            if len(parts) < 2:
+            raw_path = Path(member.name)
+            parts = raw_path.parts
+            if raw_path.is_absolute() or ".." in parts or len(parts) < 2:
                 continue
             rel = Path(*parts[1:])
             rel_str = rel.as_posix()
@@ -316,12 +319,18 @@ def main():
             data = tf.extractfile(member).read()
             if rel_str == "CMakeLists.txt":
                 cmake_root_text = data.decode("utf-8")
-            elif cmark_dir is not None and rel_str == "COPYING":
-                (cmark_dir / "COPYING").write_bytes(data)
-            elif cmark_dir is not None and rel.parts[0] == "src" and rel.suffix in (".c", ".h", ".inc") and rel.name != "main.c":
-                (cmark_dir / rel).write_bytes(data)
-            elif cmark_dir is not None and rel.parts[0] == "extensions" and rel.suffix in (".c", ".h"):
-                (cmark_dir / rel).write_bytes(data)
+            elif cmark_root is not None and rel_str == "COPYING":
+                dest = (cmark_dir / "COPYING").resolve()
+                if dest.is_relative_to(cmark_root):
+                    dest.write_bytes(data)
+            elif cmark_root is not None and rel.parts[0] == "src" and rel.suffix in (".c", ".h", ".inc") and rel.name != "main.c":
+                dest = (cmark_dir / rel).resolve()
+                if dest.is_relative_to(cmark_root):
+                    dest.write_bytes(data)
+            elif cmark_root is not None and rel.parts[0] == "extensions" and rel.suffix in (".c", ".h"):
+                dest = (cmark_dir / rel).resolve()
+                if dest.is_relative_to(cmark_root):
+                    dest.write_bytes(data)
             elif rel_str == "test/spec.txt":
                 gfm_spec_txt = data.decode("utf-8")
             elif rel_str == "test/extensions.txt":
