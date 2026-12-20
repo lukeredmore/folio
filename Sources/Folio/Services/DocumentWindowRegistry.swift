@@ -166,7 +166,7 @@ public final class DocumentWindowRegistry: ObservableObject {
             parent.addTabbedWindow(window, ordered: .above)
             window.makeKeyAndOrderFront(nil)
         }
-        if window.isKeyWindow {
+        if window.isKeyWindow || activeViewModel == nil {
             // Deferred: this runs inside a SwiftUI view update, where publishing changes is not allowed.
             DispatchQueue.main.async { [weak self, weak viewModel] in
                 if let viewModel { self?.setActive(viewModel) }

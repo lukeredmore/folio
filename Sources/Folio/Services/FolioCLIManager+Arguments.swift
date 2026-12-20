@@ -120,12 +120,15 @@ extension FolioCLIManager {
             if parts.count >= 3, let secondLastNum = Int(parts[parts.count - 2]), secondLastNum >= 1 {
                 let basePath = parts.dropLast(2).joined(separator: ":")
                 if !basePath.isEmpty {
-                    return (basePath, secondLastNum, lastNum, ":\(secondLastNum):\(lastNum)")
+                    return (
+                        basePath, secondLastNum, lastNum,
+                        ":\(parts[parts.count - 2]):\(parts[parts.count - 1])"
+                    )
                 }
             }
             let basePath = parts.dropLast(1).joined(separator: ":")
             if !basePath.isEmpty {
-                return (basePath, lastNum, nil, ":\(lastNum)")
+                return (basePath, lastNum, nil, ":\(parts[parts.count - 1])")
             }
         }
         return (rawPath, nil, nil, nil)
@@ -191,6 +194,16 @@ extension FolioCLIManager {
                 } else {
                     cleaned = String(cleaned.dropFirst("file://".count))
                 }
+            }
+
+            let fullExpanded = (cleaned as NSString).expandingTildeInPath
+            let fullCandidateURL =
+                fullExpanded.hasPrefix("/")
+                ? URL(fileURLWithPath: fullExpanded).standardizedFileURL
+                : URL(fileURLWithPath: currentDirectoryPath).appendingPathComponent(fullExpanded).standardizedFileURL
+            if FileManager.default.fileExists(atPath: fullCandidateURL.path) {
+                paths.append(fullCandidateURL.path)
+                continue
             }
 
             let (basePath, _, _, rawSuffix) = splitPathAndLineColumnSuffix(cleaned, checkDiskExistence: false)

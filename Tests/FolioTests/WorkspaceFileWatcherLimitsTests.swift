@@ -254,4 +254,43 @@ final class WorkspaceFileWatcherLimitsTests: XCTestCase {
         if afterFD >= 0 { close(afterFD) }
         XCTAssertLessThan(afterFD, baselineFD + 5, "Rejected descriptors must be closed without leaking")
     }
+
+    func testSharedDirectoryWatchHubInvokesOnInvalidatedWhenReopenAfterInodeChangeFails() throws {
+        let folder = try makeTemporaryDirectory("InodeChangeInvalidation")
+        let key = folder.resolvingSymlinksInPath().standardizedFileURL.path
+        let inode = POSIXWorkspaceFileWatcher.fileInode(for: folder)
+
+        let lock = NSLock()
+        nonisolated(unsafe) var invalidatedCount = 0
+        let hub = SharedDirectoryWatchHub(
+            maxProcessDirectories: 512,
+            reservedDescriptorHeadroom: 16,
+            softOpenFileLimitProvider: { 64 }
+        )
+
+        let firstSubscribed = hub.subscribe(
+            watcherID: UUID(),
+            key: key,
+            url: folder,
+            currentInode: inode,
+            onChanged: {},
+            onInvalidated: {
+                lock.withLock { invalidatedCount += 1 }
+            }
+        )
+        XCTAssertTrue(firstSubscribed)
+
+        // Force reopen to fail open() when inode changes.
+        let missingURL = folder.appendingPathComponent("missing-after-rename")
+        let secondSubscribed = hub.subscribe(
+            watcherID: UUID(),
+            key: key,
+            url: missingURL,
+            currentInode: inode &+ 1,
+            onChanged: {},
+            onInvalidated: {}
+        )
+        XCTAssertFalse(secondSubscribed)
+        XCTAssertEqual(lock.withLock { invalidatedCount }, 1)
+    }
 }

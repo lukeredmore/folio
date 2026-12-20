@@ -12,12 +12,13 @@ extension RemoteWorkspaceManager {
             relativePath.isEmpty
             ? url.standardizedFileURL
             : localFileURL(for: relativePath, in: resolved.mount)
+        try await transport.deleteFile(relativePath: relativePath, for: resolved.mount)
         removePendingWrites(forLocalURL: stdURL)
         latestWriteRevisions.removeValue(forKey: stdURL)
-        try await transport.deleteFile(relativePath: relativePath, for: resolved.mount)
         try? FileManager.default.removeItem(at: stdURL)
         fileSyncStatuses.removeValue(forKey: stdURL)
         lastSyncedContentHashes.removeValue(forKey: stdURL)
+        notifyMirrorUpdated(resolved.mount.id, [stdURL])
 
         if !stdURL.lastPathComponent.lowercased().hasSuffix(SelectionComment.companionFileSuffix) {
             for companionURL in SelectionComment.candidateCompanionURLs(for: stdURL)

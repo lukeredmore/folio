@@ -127,9 +127,9 @@ public final class AppUpdateManager: ObservableObject {
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = stderrPipe
         try proc.run()
+        let stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
         proc.waitUntilExit()
         guard proc.terminationStatus == 0 else {
-            let stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
             let details =
                 String(data: stderrData, encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -287,10 +287,8 @@ public final class AppUpdateManager: ObservableObject {
                     window.endSheet(sheet)
                 }
             }
+            DocumentWindowRegistry.shared.activeViewModel?.flushPendingAutoSave()
             NSApplication.shared.terminate(nil)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                Darwin.exit(0)
-            }
         } catch {
             status = .error("Failed to install update: \(error.localizedDescription)")
         }
@@ -381,8 +379,9 @@ public final class AppUpdateManager: ObservableObject {
             let detachProc = Process()
             detachProc.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
             detachProc.arguments = ["detach", mountPoint.path, "-force"]
-            try? detachProc.run()
-            detachProc.waitUntilExit()
+            if (try? detachProc.run()) != nil {
+                detachProc.waitUntilExit()
+            }
         }
         defer { detachMount() }
 
@@ -417,8 +416,9 @@ public final class AppUpdateManager: ObservableObject {
         let xattrProc = Process()
         xattrProc.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
         xattrProc.arguments = ["-cr", stagedApp.path]
-        try? xattrProc.run()
-        xattrProc.waitUntilExit()
+        if (try? xattrProc.run()) != nil {
+            xattrProc.waitUntilExit()
+        }
 
         let runningBundleURL = Bundle.main.bundleURL
         let targetAppPath =

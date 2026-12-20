@@ -78,13 +78,26 @@ final class SharedDirectoryWatchHub: @unchecked Sendable {
         let atCapacity = entries.count >= effectiveMaxDirectories
         lock.unlock()
 
+        func invalidateInheritedSubscribers() {
+            for subscriber in inheritedSubscribers.values {
+                subscriber.onInvalidated()
+            }
+        }
+
         staleSource?.cancel()
-        guard !atCapacity else { return false }
+        guard !atCapacity else {
+            invalidateInheritedSubscribers()
+            return false
+        }
 
         let dirFD = open(url.path, O_EVTONLY)
-        guard dirFD >= 0 else { return false }
+        guard dirFD >= 0 else {
+            invalidateInheritedSubscribers()
+            return false
+        }
         if dirFD >= maxAllowedDescriptor {
             close(dirFD)
+            invalidateInheritedSubscribers()
             return false
         }
 
@@ -99,6 +112,7 @@ final class SharedDirectoryWatchHub: @unchecked Sendable {
         if entries.count >= effectiveMaxDirectories {
             lock.unlock()
             close(dirFD)
+            invalidateInheritedSubscribers()
             return false
         }
 

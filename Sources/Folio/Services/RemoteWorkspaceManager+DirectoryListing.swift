@@ -139,8 +139,13 @@ extension RemoteWorkspaceManager {
             }
         }
         if !pathsToFetch.isEmpty {
+            let writeRevisionsAtFetchStart = latestWriteRevisions
             let entries = try await transport.fetchFiles(pathsToFetch, for: mount)
-            changedURLs += writeFetchedEntries(entries, for: mount)
+            changedURLs += writeFetchedEntries(
+                entries,
+                for: mount,
+                writeRevisionsAtFetchStart: writeRevisionsAtFetchStart
+            )
         }
         listedRemoteDirectories[mount.id, default: []].formUnion(listedPaths)
         return changedURLs
@@ -171,8 +176,13 @@ extension RemoteWorkspaceManager {
     /// Downloads the target of a file mount.
     func refreshFileMount(_ mount: RemoteMountSpec) async throws -> [URL] {
         let filename = (mount.remotePath as NSString).lastPathComponent
+        let writeRevisionsAtFetchStart = latestWriteRevisions
         let entries = try await transport.fetchFiles([filename], for: mount)
-        return writeFetchedEntries(entries, for: mount)
+        return writeFetchedEntries(
+            entries,
+            for: mount,
+            writeRevisionsAtFetchStart: writeRevisionsAtFetchStart
+        )
     }
 
     func pendingWriteURLs(for mount: RemoteMountSpec) -> Set<URL> {
@@ -279,13 +289,24 @@ extension RemoteWorkspaceManager {
         return removedURLs + [directoryURL]
     }
 
-    /// Writes downloaded files to the mirror, except files with an unpushed local write.
-    func writeFetchedEntries(_ entries: [RemoteFileEntry], for mount: RemoteMountSpec) -> [URL] {
+    /// Writes downloaded files to the mirror, except files with an unpushed local write
+    /// or a local write revision that advanced while the fetch was in flight.
+    func writeFetchedEntries(
+        _ entries: [RemoteFileEntry],
+        for mount: RemoteMountSpec,
+        writeRevisionsAtFetchStart: [URL: UInt64]? = nil
+    ) -> [URL] {
         let pendingURLs = pendingWriteURLs(for: mount)
         var changedURLs: [URL] = []
         for entry in entries {
             guard let fileURL = validatedLocalFileURL(for: entry.relativePath, in: mount) else { continue }
             guard !pendingURLs.contains(fileURL) else { continue }
+            if let writeRevisionsAtFetchStart,
+                let latestRevision = latestWriteRevisions[fileURL],
+                latestRevision != writeRevisionsAtFetchStart[fileURL]
+            {
+                continue
+            }
 
             if (try? String(contentsOf: fileURL, encoding: .utf8)) != entry.content {
                 try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
