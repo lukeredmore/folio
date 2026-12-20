@@ -42,7 +42,7 @@ impl DocumentStats {
             }
             characters = next_chars;
             if !ch.is_whitespace() {
-                characters_without_spaces += 1;
+                characters_without_spaces += ch.len_utf16();
             }
         }
         if let Some((_, sel_end)) = sel_bounds {
@@ -87,7 +87,7 @@ impl DocumentStats {
         for ch in text.chars() {
             characters += ch.len_utf16();
             if !ch.is_whitespace() {
-                characters_without_spaces += 1;
+                characters_without_spaces += ch.len_utf16();
             }
         }
 

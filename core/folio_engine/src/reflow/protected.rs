@@ -28,6 +28,7 @@ pub fn split_words(text: &str, max_protected_span: usize) -> Vec<String> {
 fn protected_mask(chars: &[char], max_emphasis_span: usize) -> Vec<bool> {
     let n = chars.len();
     let mut mask = vec![false; n];
+    let mut consumed_delim = vec![false; n];
     let protect = |mask: &mut Vec<bool>, from: usize, to_inclusive: usize| {
         for m in mask.iter_mut().take(to_inclusive + 1).skip(from) {
             *m = true;
@@ -83,9 +84,12 @@ fn protected_mask(chars: &[char], max_emphasis_span: usize) -> Vec<bool> {
             }
             '*' | '_' | '~' | '=' => {
                 let run = count_run(chars, i, c);
-                if let Some(close) = find_emphasis_close(chars, i, run, c) {
-                    if close + run - i <= max_emphasis_span {
-                        protect(&mut mask, i, close + run - 1);
+                if !consumed_delim[i] {
+                    if let Some(close) = find_emphasis_close(chars, i, run, c, &consumed_delim) {
+                        consumed_delim[close..close + run].fill(true);
+                        if close + run - i <= max_emphasis_span {
+                            protect(&mut mask, i, close + run - 1);
+                        }
                     }
                 }
                 i += run;
@@ -192,7 +196,13 @@ fn find_matching(chars: &[char], open: usize, o: char, c: char) -> Option<usize>
     None
 }
 
-fn find_emphasis_close(chars: &[char], open: usize, run: usize, ch: char) -> Option<usize> {
+fn find_emphasis_close(
+    chars: &[char],
+    open: usize,
+    run: usize,
+    ch: char,
+    consumed_delim: &[bool],
+) -> Option<usize> {
     let n = chars.len();
     if (ch == '~' || ch == '=') && run != 2 {
         return None;
@@ -224,7 +234,7 @@ fn find_emphasis_close(chars: &[char], open: usize, run: usize, ch: char) -> Opt
             let r = count_run(chars, j, ch);
             let prev_ok = !chars[j - 1].is_whitespace();
             let next_ok = ch != '_' || j + r >= n || !chars[j + r].is_alphanumeric();
-            if r == run && prev_ok && next_ok {
+            if r == run && prev_ok && next_ok && !consumed_delim[j] {
                 return Some(j);
             }
             j += r;

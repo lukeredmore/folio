@@ -447,7 +447,7 @@ pub(crate) fn collect_paragraph_whitespace(
             out.push(SyntaxWhitespaceSpan {
                 line_number: cur.line_number,
                 in_webview_html_block,
-                byte_range: (cur.line_bytes.end - 1)..cur.line_bytes.end,
+                byte_range: cur.content_bytes.end..cur.line_bytes.end,
                 kind: SyntaxWhitespaceKind::SoftLineBreak,
             });
         } else if line_text.ends_with("  ") {

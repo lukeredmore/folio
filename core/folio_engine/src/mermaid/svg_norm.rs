@@ -7,12 +7,25 @@ use crate::markdown::xml_attr::{extract_xml_attr, remove_xml_attr};
 pub fn normalize_svg_markup(raw_svg: &str) -> Option<(String, f32, f32)> {
     let trimmed = raw_svg.trim();
     let start = find_svg_open_tag(trimmed)?;
-    let open_end = trimmed[start..].find('>')?;
-    let after_open = start + open_end + 1;
-    let close_rel = trimmed[after_open..].rfind("</svg>")?;
-    let svg_end = after_open + close_rel + "</svg>".len();
-    let svg_slice = &trimmed[start..svg_end];
-    let open_tag = &svg_slice[..open_end];
+    let open_end = find_tag_close(trimmed, start)?;
+    let is_self_closing = trimmed[start..start + open_end].trim_end().ends_with('/');
+    let (svg_end, open_tag, body_and_close) = if is_self_closing {
+        let end = start + open_end + 1;
+        let tag_end = trimmed[start..start + open_end]
+            .rfind('/')
+            .unwrap_or(open_end);
+        (end, &trimmed[start..start + tag_end], "/>")
+    } else {
+        let after_open = start + open_end + 1;
+        let close_rel = trimmed[after_open..].rfind("</svg>")?;
+        let end = after_open + close_rel + "</svg>".len();
+        (
+            end,
+            &trimmed[start..start + open_end],
+            &trimmed[start + open_end..end],
+        )
+    };
+    let _ = svg_end;
 
     let explicit_width = extract_svg_numeric_attr(open_tag, "width");
     let explicit_height = extract_svg_numeric_attr(open_tag, "height");
@@ -31,8 +44,8 @@ pub fn normalize_svg_markup(raw_svg: &str) -> Option<(String, f32, f32)> {
 
     let cleaned_open_tag =
         strip_non_numeric_svg_dimensions(open_tag, explicit_width, explicit_height);
-    let mut normalized = String::with_capacity(svg_slice.len() + 96);
-    normalized.push_str(&cleaned_open_tag);
+    let mut normalized = String::with_capacity(open_tag.len() + body_and_close.len() + 96);
+    normalized.push_str(cleaned_open_tag.trim_end());
     if extract_xml_attr(&cleaned_open_tag, "xmlns").is_none() {
         normalized.push_str(r#" xmlns="http://www.w3.org/2000/svg""#);
     }
@@ -42,8 +55,25 @@ pub fn normalize_svg_markup(raw_svg: &str) -> Option<(String, f32, f32)> {
     if explicit_height.is_none() {
         normalized.push_str(&format!(r#" height="{h:.0}""#));
     }
-    normalized.push_str(&sanitize_transparent_paints(&svg_slice[open_end..]));
+    normalized.push_str(&sanitize_transparent_paints(body_and_close));
     Some((normalized, w, h))
+}
+
+fn find_tag_close(input: &str, start: usize) -> Option<usize> {
+    let bytes = &input.as_bytes()[start..];
+    let mut quote: Option<u8> = None;
+    for (idx, &b) in bytes.iter().enumerate() {
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        } else if b == b'>' {
+            return Some(idx);
+        }
+    }
+    None
 }
 
 fn find_svg_open_tag(input: &str) -> Option<usize> {

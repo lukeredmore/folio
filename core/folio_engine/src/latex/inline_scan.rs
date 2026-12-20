@@ -90,6 +90,12 @@ fn scan_range(
     let mut i = start;
     while i < end {
         let b = ctx.bytes[i];
+        if b == b'%' && !is_escaped(ctx.bytes, i) {
+            while i < end && ctx.bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
         if b == b'$' {
             if let Some(next_i) = try_scan_dollar(ctx, i, end, out) {
                 i = next_i;
@@ -172,6 +178,12 @@ fn try_scan_dollar(
     }
     let mut j = i + 1;
     while j < end && !ends_paragraph(bytes, j, end) {
+        if bytes[j] == b'%' && !is_escaped(bytes, j) {
+            while j < end && bytes[j] != b'\n' {
+                j += 1;
+            }
+            continue;
+        }
         if bytes[j] == b'$'
             && !is_escaped(bytes, j)
             && bytes[j - 1] != b'$'

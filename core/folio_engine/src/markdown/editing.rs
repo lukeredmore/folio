@@ -104,13 +104,21 @@ pub fn edit_newline(text: &str, selection: Range<usize>) -> SpanEdit {
             let line_end = text[sel.end..]
                 .find('\n')
                 .map_or(text.len(), |rel| sel.end + rel);
-            if line_end < text.len() {
-                let content_end = if line_end > line_start && text.as_bytes()[line_end - 1] == b'\r'
-                {
-                    line_end - 1
-                } else {
-                    line_end
+            let content_end = if line_end > line_start && text.as_bytes()[line_end - 1] == b'\r' {
+                line_end - 1
+            } else {
+                line_end
+            };
+            let trailing = text[sel.end..content_end].trim();
+            if !trailing.is_empty() {
+                let new_pos = sel.start + 1;
+                return SpanEdit {
+                    replace_range: sel,
+                    replacement: "\n".to_string(),
+                    new_selection: new_pos..new_pos,
                 };
+            }
+            if line_end < text.len() {
                 SpanEdit {
                     replace_range: line_start..content_end,
                     replacement: String::new(),
@@ -328,17 +336,14 @@ pub fn edit_toggle_task_checkbox(text: &str, selection: Range<usize>) -> SpanEdi
         .map_or(text.len(), |rel| sel.start + rel);
     let line = text[line_start..line_end].trim_end_matches('\r');
 
-    let found = if let Some(idx) = line.find("[ ] ") {
-        Some((idx, "[x]"))
-    } else if let Some(idx) = line.find("[x] ").or_else(|| line.find("[X] ")) {
-        Some((idx, "[ ]"))
-    } else if line.ends_with("[ ]") && line.len() >= 5 {
-        Some((line.len() - 3, "[x]"))
-    } else if (line.ends_with("[x]") || line.ends_with("[X]")) && line.len() >= 5 {
-        Some((line.len() - 3, "[ ]"))
-    } else {
-        None
-    };
+    let found = find_anchored_task_checkbox(line).and_then(|box_offset| {
+        let box_slice = line.get(box_offset..(box_offset + 3))?;
+        match box_slice {
+            "[ ]" => Some((box_offset, "[x]")),
+            "[x]" | "[X]" => Some((box_offset, "[ ]")),
+            _ => None,
+        }
+    });
 
     if let Some((idx, new_box)) = found {
         let box_start = line_start + idx;
@@ -353,6 +358,54 @@ pub fn edit_toggle_task_checkbox(text: &str, selection: Range<usize>) -> SpanEdi
             replacement: String::new(),
             new_selection: sel,
         }
+    }
+}
+
+fn find_anchored_task_checkbox(line: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut pos = 0usize;
+    loop {
+        while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t') {
+            pos += 1;
+        }
+        if bytes.get(pos) == Some(&b'>') {
+            pos += 1;
+            continue;
+        }
+        break;
+    }
+
+    if matches!(bytes.get(pos), Some(b'-' | b'*' | b'+')) {
+        pos += 1;
+    } else {
+        let digit_start = pos;
+        while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+            pos += 1;
+        }
+        if pos == digit_start
+            || pos - digit_start > 9
+            || !matches!(bytes.get(pos), Some(b'.' | b')'))
+        {
+            return None;
+        }
+        pos += 1;
+    }
+
+    let ws_start = pos;
+    while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t') {
+        pos += 1;
+    }
+    if pos == ws_start || pos + 3 > bytes.len() {
+        return None;
+    }
+    if bytes[pos] != b'[' || bytes[pos + 2] != b']' {
+        return None;
+    }
+    let after = bytes.get(pos + 3);
+    if after.is_none() || matches!(after, Some(b' ' | b'\t')) {
+        Some(pos)
+    } else {
+        None
     }
 }
 

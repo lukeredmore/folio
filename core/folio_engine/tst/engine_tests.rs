@@ -770,3 +770,45 @@ fn test_newline_emoji_bullets_crlf_tasks_and_mid_surrogate_stats() {
     assert_eq!(stats.selected_characters, 4);
     assert!(stats.selected_words >= 1);
 }
+
+#[test]
+fn test_editing_svg_reflow_and_stats_regression_fixes() {
+    use folio_engine::markdown::{apply_newline_at_cursor, edit_toggle_task_checkbox};
+    use folio_engine::mermaid::normalize_svg_markup;
+    use folio_engine::reflow::reflow_markdown;
+
+    // #141: Enter after '- ' when trailing text exists must not delete trailing text
+    let (nl_out, _) = apply_newline_at_cursor("- trailing", 2);
+    assert_eq!(nl_out, "- \ntrailing");
+
+    // #164: edit_toggle_task_checkbox must not match prose '[ ] ' and must handle tab after box
+    let prose = "check [ ] in prose";
+    let (prose_out, _) = edit_toggle_task_checkbox(prose, 0..0).apply(prose);
+    assert_eq!(prose_out, prose);
+
+    let tab_task = "- [ ]\tTask";
+    let (tab_out, _) = edit_toggle_task_checkbox(tab_task, 0..0).apply(tab_task);
+    assert_eq!(tab_out, "- [x]\tTask");
+
+    // #168: consumed closing emphasis delimiter is not reused across plain prose
+    let wrapped = reflow_markdown("*a* b *c d*", 5);
+    assert_eq!(wrapped, "*a* b\n*c d*");
+
+    // #191 & #192: self-closing <svg .../> and quoted '>' in attributes
+    let (norm_svg, _, _) =
+        normalize_svg_markup(r#"<svg data-gt="a>b" viewBox="0 0 40 30" width="100%"/>"#)
+            .expect("self-closing svg");
+    assert!(norm_svg.ends_with("/>"));
+    assert!(norm_svg.contains(r#"width="40""#));
+    assert!(norm_svg.contains(r#"data-gt="a>b""#));
+
+    // #193: CRLF paragraph without trailing newline must not gain stray \r at EOF
+    let crlf_no_eof = "one two three\r\nfour five";
+    let reflowed = reflow_markdown(crlf_no_eof, 40);
+    assert!(!reflowed.ends_with('\r'), "got {reflowed:?}");
+
+    // #194: characters_without_spaces matches UTF-16 unit of characters
+    let emoji_stats = DocumentStats::compute("😀 a", None);
+    assert_eq!(emoji_stats.characters, 4);
+    assert_eq!(emoji_stats.characters_without_spaces, 3);
+}

@@ -160,13 +160,17 @@ fn analyze_markdown_document_impl(
 
     if source_code_mode {
         for block in &doc.blocks {
-            if let SyntaxBlockKind::AtxHeading { level, title, .. } = &block.kind {
-                out.headings.push(OutlineHeadingItem {
-                    level: usize::from(*level),
-                    title: title.clone(),
-                    byte_offset: block.byte_range.start,
-                    line_number: block.start_line as usize,
-                });
+            match &block.kind {
+                SyntaxBlockKind::AtxHeading { level, title, .. }
+                | SyntaxBlockKind::SetextHeading { level, title, .. } => {
+                    out.headings.push(OutlineHeadingItem {
+                        level: usize::from(*level),
+                        title: title.clone(),
+                        byte_offset: block.byte_range.start,
+                        line_number: block.start_line as usize,
+                    });
+                }
+                _ => {}
             }
         }
         return out;
@@ -554,11 +558,7 @@ fn project_display_math_block(
             kind: MarkdownBlockDecorationKind::MathBlockRendered {
                 latex: latex.clone(),
                 is_active: math_active,
-                dim_factor: if ctx.focus_mode && !math_active {
-                    0.30
-                } else {
-                    1.0
-                },
+                dim_factor: ctx.dim_factor(raw_active),
             },
         });
     } else {

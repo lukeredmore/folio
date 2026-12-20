@@ -164,12 +164,15 @@ const fn cmark_syntax_options() -> c_int {
 fn parse_source_code_mode(markdown: &str, line_index: LineIndex) -> MarkdownSyntaxDocument {
     let mut blocks = Vec::new();
     let mut active_fence: Option<(u32, u8, usize, usize)> = None;
+    let mut prev_setext_title: Option<(u32, Range<usize>, Range<usize>, String)> = None;
     for info in line_index.lines() {
         if info.over_max_len {
+            prev_setext_title = None;
             continue;
         }
         let line = &markdown[info.content_byte_range.clone()];
         if let Some((open_ln, f_ch, f_len, f_off)) = active_fence {
+            prev_setext_title = None;
             if is_closing_fence_in_source_mode(line, f_ch, f_len, f_off) {
                 if let Some(blk) = build_fenced_code_block(
                     markdown,
@@ -187,10 +190,12 @@ fn parse_source_code_mode(markdown: &str, line_index: LineIndex) -> MarkdownSynt
             continue;
         }
         if let Some((f_ch, f_len, f_off)) = detect_source_mode_fence(line) {
+            prev_setext_title = None;
             active_fence = Some((info.line_number, f_ch, f_len, f_off));
             continue;
         }
         if let Some(parts) = parse_atx_slice(line, info.content_byte_range.start) {
+            prev_setext_title = None;
             blocks.push(SyntaxBlock {
                 start_line: info.line_number,
                 end_line: info.line_number,
@@ -207,6 +212,26 @@ fn parse_source_code_mode(markdown: &str, line_index: LineIndex) -> MarkdownSynt
                     title: parts.title,
                 },
             });
+            continue;
+        }
+        if let Some(prev) = prev_setext_title.take() {
+            if let Some(blk) = build_source_mode_setext_heading(prev, info, line) {
+                blocks.push(blk);
+                continue;
+            }
+        }
+        let trimmed = line.trim();
+        if !info.is_blank
+            && !trimmed.starts_with('>')
+            && info.indent_cols <= 3
+            && !is_thematic_break_slice(line)
+        {
+            prev_setext_title = Some((
+                info.line_number,
+                info.byte_range.clone(),
+                info.content_byte_range.clone(),
+                trimmed.to_string(),
+            ));
         }
     }
     if let Some((open_ln, f_ch, f_len, f_off)) = active_fence {
@@ -232,6 +257,48 @@ fn parse_source_code_mode(markdown: &str, line_index: LineIndex) -> MarkdownSynt
         blocks,
         inlines: Vec::new(),
         whitespace_spans: Vec::new(),
+    }
+}
+
+fn build_source_mode_setext_heading(
+    prev: (u32, Range<usize>, Range<usize>, String),
+    info: &super::line_index::LineInfo,
+    line: &str,
+) -> Option<SyntaxBlock> {
+    let level = parse_source_mode_setext_underline(line)?;
+    let (prev_ln, prev_byte_range, prev_content_range, prev_title) = prev;
+    Some(SyntaxBlock {
+        start_line: prev_ln,
+        end_line: info.line_number,
+        prefix_max_end_line: info.line_number,
+        in_blockquote: false,
+        in_webview_html_block: false,
+        byte_range: prev_byte_range.start..info.byte_range.end,
+        content_byte_range: prev_content_range.start..info.content_byte_range.end,
+        kind: SyntaxBlockKind::SetextHeading {
+            level,
+            title_lines: Vec::new(),
+            underline_line: info.line_number,
+            underline_bytes: info.content_byte_range.clone(),
+            title: prev_title,
+        },
+    })
+}
+
+fn parse_source_mode_setext_underline(line: &str) -> Option<u8> {
+    let leading = line.bytes().take_while(|&b| b == b' ').count();
+    if leading > 3 {
+        return None;
+    }
+    let rest = line[leading..].trim_end_matches([' ', '\t']);
+    let &first = rest.as_bytes().first()?;
+    if first != b'=' && first != b'-' {
+        return None;
+    }
+    if rest.bytes().all(|b| b == first) {
+        Some(if first == b'=' { 1 } else { 2 })
+    } else {
+        None
     }
 }
 
@@ -1652,7 +1719,6 @@ fn assign_list_continuation_specs(
             if info.indent_cols >= 2 {
                 active_by_line[idx] = cur_list;
             } else {
-                active_by_line[idx] = cur_list;
                 cur_list = None;
             }
         }
