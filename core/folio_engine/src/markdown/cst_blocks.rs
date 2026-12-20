@@ -917,21 +917,36 @@ fn parse_ref_dest_and_title(raw: &str, raw_abs_start: usize) -> Option<ParsedRef
         return None;
     }
     let bytes = rem.as_bytes();
-    let close_ch = match bytes[0] {
+    let open_ch = bytes[0];
+    let close_ch = match open_ch {
         b'"' => b'"',
         b'\'' => b'\'',
         b'(' => b')',
         _ => return None,
     };
-    if rem.len() >= 2 && bytes[rem.len() - 1] == close_ch {
-        let title_start = raw_abs_start + dest_raw_len + ws_before_title;
-        Some(ParsedRefDestTitle {
-            dest_bytes,
-            title_bytes: Some(title_start..(title_start + rem.len())),
-            url,
-            title: Some(rem[1..rem.len() - 1].to_string()),
-        })
-    } else {
-        None
+    if rem.len() < 2 || bytes[rem.len() - 1] != close_ch {
+        return None;
     }
+    // Reject titles with unescaped closing delimiters (or unescaped '(' inside '(...)')
+    // such as `[a]: /url "one" "two"`.
+    let inner = &bytes[1..rem.len() - 1];
+    let mut idx = 0usize;
+    while idx < inner.len() {
+        let b = inner[idx];
+        if b == b'\\' {
+            idx += 2;
+            continue;
+        }
+        if b == close_ch || (open_ch == b'(' && b == b'(') {
+            return None;
+        }
+        idx += 1;
+    }
+    let title_start = raw_abs_start + dest_raw_len + ws_before_title;
+    Some(ParsedRefDestTitle {
+        dest_bytes,
+        title_bytes: Some(title_start..(title_start + rem.len())),
+        url,
+        title: Some(rem[1..rem.len() - 1].to_string()),
+    })
 }

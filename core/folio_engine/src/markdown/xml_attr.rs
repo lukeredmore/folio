@@ -89,7 +89,16 @@ pub(crate) fn remove_xml_attr(tag: &str, attr_name: &str) -> String {
         while remove_start > 0 && out.as_bytes()[remove_start - 1].is_ascii_whitespace() {
             remove_start -= 1;
         }
-        out.replace_range(remove_start..attr_end, "");
+        let next_is_non_ws = out
+            .as_bytes()
+            .get(attr_end)
+            .is_some_and(|b| !b.is_ascii_whitespace() && *b != b'>' && *b != b'/');
+        let replacement = if remove_start < attr_start && next_is_non_ws {
+            " "
+        } else {
+            ""
+        };
+        out.replace_range(remove_start..attr_end, replacement);
     }
     out
 }

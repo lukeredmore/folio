@@ -351,3 +351,32 @@ fn test_dollar_after_double_backslash_and_deep_nested_commands() {
     let deep_spans = scan_latex_inlines(&deep);
     assert!(!deep_spans.is_empty());
 }
+
+#[test]
+fn test_inline_scan_skips_percent_comments_and_bibtex_isolates_bad_entries() {
+    use folio_engine::latex::parse_bibtex_entries;
+
+    // #195: % comments in raw LaTeX must be skipped by inline_scan
+    let commented = "text % $not_math$\n$real_math$";
+    assert_eq!(inline_math(commented), ["$real_math$"]);
+
+    // #169: one entry with an undefined macro string must not blank valid entries
+    let bib = r#"
+@article{good2024,
+  author = {Ada Lovelace},
+  year = {2024},
+  title = {Analytical Engine}
+}
+@article{bad2024,
+  journal = undefined_macro,
+  author = {Charles Babbage},
+  year = {2023},
+  title = {Difference Engine}
+}
+"#;
+    let entries = parse_bibtex_entries(bib);
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].author, "Ada Lovelace");
+    assert_eq!(entries[0].title, "Analytical Engine");
+    assert_eq!(entries[1].author, "Charles Babbage");
+}

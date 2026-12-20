@@ -999,7 +999,7 @@ fn parse_css_px_f32(attrs: &str, name: &str) -> Option<f32> {
     let val = extract_xml_attr(attrs, name)?;
     let num = val.replace("px", "");
     let parsed = num.trim().parse::<f32>().ok()?;
-    (parsed > 0.0).then_some(parsed)
+    (parsed.is_finite() && parsed > 0.0).then(|| parsed.min(16384.0))
 }
 
 fn is_video_src(src: &str) -> bool {

@@ -269,9 +269,7 @@ LatexInlineSpan { kind: EscapedChar, full_loc: 1731, full_len: 2, open_loc: 1731
 LatexInlineSpan { kind: EscapedChar, full_loc: 1734, full_len: 2, open_loc: 1734, open_len: 1, inner_loc: 1735, inner_len: 1, close_loc: 1736, close_len: 0, cmd: "}", arg: "" }
 LatexInlineSpan { kind: HiddenMeta, full_loc: 1749, full_len: 2, open_loc: 1749, open_len: 2, inner_loc: 1749, inner_len: 0, close_loc: 1749, close_len: 0, cmd: "\\\\", arg: "" }
 LatexInlineSpan { kind: HiddenMeta, full_loc: 1756, full_len: 7, open_loc: 1756, open_len: 7, inner_loc: 1756, inner_len: 0, close_loc: 1756, close_len: 0, cmd: "\\\\", arg: "2pt" }
-LatexInlineSpan { kind: ProseMacroCandidate, full_loc: 1780, full_len: 16, open_loc: 1780, open_len: 8, inner_loc: 1781, inner_len: 7, close_loc: 1788, close_len: 8, cmd: "section", arg: "" }
 LatexInlineSpan { kind: ProseMacroCandidate, full_loc: 1797, full_len: 15, open_loc: 1797, open_len: 8, inner_loc: 1798, inner_len: 7, close_loc: 1805, close_len: 7, cmd: "section", arg: "" }
-LatexInlineSpan { kind: HiddenMeta, full_loc: 1824, full_len: 14, open_loc: 1824, open_len: 14, inner_loc: 1831, inner_len: 6, close_loc: 1838, close_len: 0, cmd: "label", arg: "hidden" }
 LatexInlineSpan { kind: ProseMacroCandidate, full_loc: 1851, full_len: 7, open_loc: 1851, open_len: 4, inner_loc: 1852, inner_len: 3, close_loc: 1855, close_len: 3, cmd: "VAR", arg: "" }
 LatexInlineSpan { kind: ProseMacroCandidate, full_loc: 1860, full_len: 12, open_loc: 1860, open_len: 3, inner_loc: 1861, inner_len: 2, close_loc: 1863, close_len: 9, cmd: "RP", arg: "" }
 LatexInlineSpan { kind: ProseMacroCandidate, full_loc: 1864, full_len: 7, open_loc: 1864, open_len: 4, inner_loc: 1865, inner_len: 3, close_loc: 1868, close_len: 3, cmd: "VAR", arg: "" }

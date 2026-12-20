@@ -157,6 +157,58 @@ pub fn parse_bibtex_entries(content: &str) -> Vec<BibEntryData> {
                 if let Some(c) = entry.fields.get("title") {
                     title = clean_tex_inline_text(&c.format_verbatim());
                 }
+            } else {
+                // Fall back to resolving this single entry (or its raw fields) if another entry failed Bibliography::from_raw.
+                let single_raw = RawBibliography {
+                    preamble: raw.preamble.clone(),
+                    abbreviations: raw.abbreviations.clone(),
+                    entries: vec![raw_entry.clone()],
+                };
+                if let Some(entry) = Bibliography::from_raw(single_raw)
+                    .ok()
+                    .and_then(|b| b.get(&key).cloned())
+                {
+                    if let Some(c) = entry
+                        .fields
+                        .get("author")
+                        .or_else(|| entry.fields.get("editor"))
+                    {
+                        author = clean_tex_inline_text(&c.format_verbatim());
+                    }
+                    if let Some(c) = entry
+                        .fields
+                        .get("year")
+                        .or_else(|| entry.fields.get("date"))
+                    {
+                        year = c.format_verbatim().chars().take(4).collect();
+                    }
+                    if let Some(c) = entry.fields.get("title") {
+                        title = clean_tex_inline_text(&c.format_verbatim());
+                    }
+                } else {
+                    let raw_field = |names: &[&str]| -> String {
+                        raw_entry
+                            .v
+                            .fields
+                            .iter()
+                            .find(|pair| names.iter().any(|n| pair.key.v.eq_ignore_ascii_case(n)))
+                            .map(|pair| {
+                                pair.value
+                                    .v
+                                    .iter()
+                                    .map(|chunk| {
+                                        content
+                                            .get(chunk.span.start..chunk.span.end)
+                                            .unwrap_or_default()
+                                    })
+                                    .collect::<String>()
+                            })
+                            .unwrap_or_default()
+                    };
+                    author = clean_tex_inline_text(&raw_field(&["author", "editor"]));
+                    year = raw_field(&["year", "date"]).chars().take(4).collect();
+                    title = clean_tex_inline_text(&raw_field(&["title"]));
+                }
             }
             BibEntryData {
                 key,

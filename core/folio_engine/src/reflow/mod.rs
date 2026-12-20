@@ -146,7 +146,7 @@ fn reflow_span(
         }
         replacement.push_str(l);
     }
-    if crlf {
+    if lines[(end - 1) as usize].ends_with('\r') {
         replacement.push('\r');
     }
 

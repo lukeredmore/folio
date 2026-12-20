@@ -110,7 +110,7 @@ fn macro_group_end<'a>(
     let mut rest = &first[head.len..];
     let mut ln = start_line;
     loop {
-        depth += count_container_opens(rest, &open);
+        depth += count_container_opens(rest, &open, head.name);
         let mut cursor = rest;
         while let Some(pos) = cursor.find(&close) {
             if depth == 0 {
@@ -128,17 +128,17 @@ fn macro_group_end<'a>(
 }
 
 /// Opens of the same container macro in `text`, excluding self-closing ones.
-fn count_container_opens(text: &str, open: &str) -> usize {
+fn count_container_opens(text: &str, open: &str, target_name: &str) -> usize {
     let mut count = 0;
     let mut cursor = text;
     while let Some(pos) = cursor.find(open) {
         let tail = &cursor[pos..];
         match parse_macro_head(tail) {
-            Some(head) if head.self_closing => cursor = &tail[head.len..],
-            Some(head) => {
+            Some(head) if head.name == target_name && !head.self_closing => {
                 count += 1;
                 cursor = &tail[head.len..];
             }
+            Some(head) => cursor = &tail[head.len..],
             None => cursor = &tail[open.len()..],
         }
     }

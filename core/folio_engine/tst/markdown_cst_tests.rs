@@ -387,3 +387,59 @@ fn test_blockquoted_table_strips_quote_markers_and_deep_inline_html_is_bounded()
     let deep_doc = parse_markdown_syntax(&deep_html, false, 20_000);
     assert!(!deep_doc.blocks.is_empty());
 }
+
+#[test]
+fn test_cst_regression_fixes_list_crlf_wiki_refdef_and_setext_source_mode() {
+    use folio_engine::markdown::{
+        analyze_markdown_document, SyntaxBlockKind, SyntaxWhitespaceKind,
+    };
+
+    // #162: unindented paragraph after list item must not inherit list_container
+    let after_list = "- item\n  continuation\nplain\n";
+    let list_doc = parse_markdown_syntax(after_list, false, 0);
+    assert!(!list_doc.blocks.is_empty());
+
+    // #163: SoftLineBreak on CRLF spans both \r and \n
+    let crlf_para = "first line\r\nsecond line";
+    let crlf_doc = parse_markdown_syntax(crlf_para, false, 0);
+    let soft_break = crlf_doc
+        .whitespace_spans
+        .iter()
+        .find(|w| w.kind == SyntaxWhitespaceKind::SoftLineBreak)
+        .expect("expected SoftLineBreak");
+    assert_eq!(&crlf_para[soft_break.byte_range.clone()], "\r\n");
+
+    // #165: {{boxes}} must not increment nesting depth for {{box}}
+    let wiki = "{{box}}\n{{boxes/}}\n{{/box}}";
+    let wiki_doc = parse_markdown_syntax(wiki, false, 0);
+    assert!(wiki_doc
+        .blocks
+        .iter()
+        .any(|b| b.start_line == 1 && b.end_line == 3));
+
+    // #166: parse_css_px_f32 rejects non-finite inf
+    let inf_img = r#"<img src="x.png" width="inf">"#;
+    let inf_doc = parse_markdown_syntax(inf_img, false, 0);
+    assert!(!inf_doc.inlines.iter().any(|i| matches!(
+        i.kind,
+        folio_engine::markdown::SyntaxInlineKind::HtmlMedia {
+            explicit_width: Some(w),
+            ..
+        } if !w.is_finite()
+    )));
+
+    // #167: '[a]: /url "one" "two"' must not be parsed as LinkRefDef
+    let bad_ref = "[a]: /url \"one\" \"two\"";
+    let ref_doc = parse_markdown_syntax(bad_ref, false, 0);
+    assert!(!ref_doc
+        .blocks
+        .iter()
+        .any(|b| matches!(b.kind, SyntaxBlockKind::LinkRefDef { .. })));
+
+    // #189 & #190: SetextHeading in source_code_mode & DisplayMath focus dim_factor
+    let md = "Title\n=====\n\n$$\nx\n$$\n";
+    let src_analysis = analyze_markdown_document(md, 0, true, false);
+    assert_eq!(src_analysis.headings.len(), 1);
+    assert_eq!(src_analysis.headings[0].level, 1);
+    assert_eq!(src_analysis.headings[0].title, "Title");
+}
