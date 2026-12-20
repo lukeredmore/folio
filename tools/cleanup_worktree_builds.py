@@ -253,7 +253,7 @@ def branch_upstream_is_gone(common_dir: Path, branch_ref: str) -> bool:
 
 
 def branch_is_fresh_unstarted(common_dir: Path, branch_ref: str) -> bool:
-    """Returns True if the branch reflog only shows initial creation from main/HEAD with no commits."""
+    """Returns True if the branch reflog only shows initial creation with no commits."""
     proc = run_git(
         ["reflog", "show", "--format=%gs", branch_ref],
         git_dir=common_dir,
@@ -268,24 +268,7 @@ def branch_is_fresh_unstarted(common_dir: Path, branch_ref: str) -> bool:
     ]
     if not entries:
         return False
-    for entry in entries:
-        if not entry.startswith("branch: Created from "):
-            return False
-        source = entry[len("branch: Created from ") :].strip()
-        is_base_source = (
-            source == "HEAD"
-            or source in DEFAULT_BRANCH_NAMES
-            or any(
-                source == f"origin/{name}"
-                or source == f"refs/heads/{name}"
-                or source == f"refs/remotes/origin/{name}"
-                for name in DEFAULT_BRANCH_NAMES
-            )
-            or all(ch in "0123456789abcdef" for ch in source.lower())
-        )
-        if not is_base_source:
-            return False
-    return True
+    return all(entry.startswith("branch: Created from ") for entry in entries)
 
 
 def detached_worktree_has_prior_activity(wt_path: Path) -> bool:
