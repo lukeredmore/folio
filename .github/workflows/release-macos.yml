@@ -143,32 +143,80 @@ jobs:
             .folio_dmg_graph_hash
           key: folio-dmg-artifact-macos26-${{ steps.graph.outputs.hash }}
 
+      - name: Validate cached Folio.dmg monotonicity on main
+        id: validate_cache
+        if: steps.dmg_cache.outputs.cache-hit == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "${{ github.event_name }}" != "push" || "${{ github.ref }}" != "refs/heads/main" ]]; then
+            echo "valid=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          LATEST_BUILD="$(gh api "repos/${{ github.repository }}/releases/latest" --jq '.body // ""' 2>/dev/null | python3 -c '
+          import json, re, sys
+          m = re.search(r"<!--\s*folio-release:\s*(\{.*?\})\s*-->", sys.stdin.read(), re.S)
+          if m:
+              print(json.loads(m.group(1)).get("build_number", ""))
+          ' 2>/dev/null || true)"
+          if [[ -z "$LATEST_BUILD" || ! "$LATEST_BUILD" =~ ^[0-9]+$ ]]; then
+            echo "valid=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          MOUNT_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/folio-cache-check.XXXXXX")"
+          MOUNTED=0
+          cleanup_cache_mount() {
+            if [[ "$MOUNTED" -eq 1 ]]; then
+              hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1 || true
+            fi
+            rm -rf "$MOUNT_DIR"
+          }
+          trap cleanup_cache_mount EXIT
+          CACHED_BUILD=0
+          if hdiutil attach -nobrowse -readonly -noverify -mountpoint "$MOUNT_DIR" Folio.dmg >/dev/null 2>&1; then
+            MOUNTED=1
+            CACHED_BUILD="$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$MOUNT_DIR/Folio.app/Contents/Info.plist" 2>/dev/null || echo 0)"
+          fi
+          if [[ "$CACHED_BUILD" =~ ^[0-9]+$ && "$CACHED_BUILD" -ge "$LATEST_BUILD" ]]; then
+            echo "valid=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Cached Folio.dmg build ($CACHED_BUILD) is older than latest release ($LATEST_BUILD); rebuilding."
+            rm -f Folio.dmg .folio_dmg_graph_hash
+            echo "valid=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Reuse Folio.dmg from latest GitHub Release if Bazel graph is unchanged
         id: reuse_release
-        if: steps.dmg_cache.outputs.cache-hit != 'true'
+        if: steps.dmg_cache.outputs.cache-hit != 'true' || steps.validate_cache.outputs.valid != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_HASH: ${{ steps.graph.outputs.hash }}
         run: |
           BODY="$(gh api "repos/${{ github.repository }}/releases/latest" --jq '.body // ""' 2>/dev/null || true)"
-          RELEASE_HASH="$(python3 -c '
+          read -r RELEASE_HASH RELEASE_SHA256 <<< "$(python3 -c '
           import json, re, sys
           m = re.search(r"<!--\s*folio-release:\s*(\{.*?\})\s*-->", sys.stdin.read(), re.S)
           if m:
-              print(json.loads(m.group(1)).get("folio_graph_hash", ""))
+              data = json.loads(m.group(1))
+              print(data.get("folio_graph_hash", ""), data.get("dmg_sha256", ""))
           ' <<< "$BODY" 2>/dev/null || true)"
-          if [[ -n "$RELEASE_HASH" && "$RELEASE_HASH" == "$EXPECTED_HASH" ]]; then
+          if [[ -n "$RELEASE_HASH" && "$RELEASE_HASH" == "$EXPECTED_HASH" && -n "$RELEASE_SHA256" ]]; then
             echo "Latest release Folio.dmg matches Bazel graph hash ($EXPECTED_HASH); downloading existing Folio.dmg..."
             if gh release download latest --repo "${{ github.repository }}" --pattern "Folio.dmg" --clobber; then
-              printf '%s\n' "$EXPECTED_HASH" > .folio_dmg_graph_hash
-              echo "reused=true" >> "$GITHUB_OUTPUT"
-              exit 0
+              ACTUAL_SHA256="$(shasum -a 256 Folio.dmg | awk '{print $1}')"
+              if [[ "$ACTUAL_SHA256" == "$RELEASE_SHA256" ]]; then
+                printf '%s\n' "$EXPECTED_HASH" > .folio_dmg_graph_hash
+                echo "reused=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              echo "Warning: Downloaded Folio.dmg SHA-256 ($ACTUAL_SHA256) did not match manifest ($RELEASE_SHA256); rebuilding."
+              rm -f Folio.dmg .folio_dmg_graph_hash
             fi
           fi
           echo "reused=false" >> "$GITHUB_OUTPUT"
 
       - name: Cache Bazel modular disk cache (opt)
-        if: steps.dmg_cache.outputs.cache-hit != 'true' && steps.reuse_release.outputs.reused != 'true'
+        if: (steps.dmg_cache.outputs.cache-hit != 'true' || steps.validate_cache.outputs.valid != 'true') && steps.reuse_release.outputs.reused != 'true'
         uses: actions/cache@v6
         with:
           path: ~/.cache/bazel-disk
@@ -179,7 +227,7 @@ jobs:
 
       - name: Import Apple signing certificate (if configured in Secrets)
         id: codesign
-        if: steps.dmg_cache.outputs.cache-hit != 'true' && steps.reuse_release.outputs.reused != 'true'
+        if: (steps.dmg_cache.outputs.cache-hit != 'true' || steps.validate_cache.outputs.valid != 'true') && steps.reuse_release.outputs.reused != 'true'
         env:
           APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -222,7 +270,7 @@ jobs:
           echo "identity=$IDENTITY" >> "$GITHUB_OUTPUT"
 
       - name: Build Folio.app and package Folio.dmg
-        if: steps.dmg_cache.outputs.cache-hit != 'true' && steps.reuse_release.outputs.reused != 'true'
+        if: (steps.dmg_cache.outputs.cache-hit != 'true' || steps.validate_cache.outputs.valid != 'true') && steps.reuse_release.outputs.reused != 'true'
         env:
           FOLIO_APP_GRAPH_HASH: ${{ steps.graph.outputs.hash }}
           APPLE_CODESIGN_IDENTITY: ${{ steps.codesign.outputs.identity || '-' }}
@@ -234,7 +282,7 @@ jobs:
           printf '%s\n' "$FOLIO_APP_GRAPH_HASH" > .folio_dmg_graph_hash
 
       - name: Notarize and staple Folio.dmg (if configured in Secrets)
-        if: steps.dmg_cache.outputs.cache-hit != 'true' && steps.reuse_release.outputs.reused != 'true'
+        if: (steps.dmg_cache.outputs.cache-hit != 'true' || steps.validate_cache.outputs.valid != 'true') && steps.reuse_release.outputs.reused != 'true'
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
