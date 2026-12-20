@@ -85,25 +85,47 @@ public enum MarkdownSourceReflow {
     }
 
     /// Maps a location inside `oldRange` of `oldText` to the same non-whitespace character
-    /// position in `replacement`. Reflow changes only whitespace and container prefixes.
+    /// position in `replacement`. Reflow changes only whitespace and blockquote `>` prefixes.
     public static func mapLocation(_ location: Int, in oldText: NSString, oldRange: NSRange, to replacement: NSString) -> Int {
         let clamped = max(oldRange.location, min(location, NSMaxRange(oldRange)))
         var visible = 0
-        for i in oldRange.location..<clamped where !isWhitespace(oldText.character(at: i)) {
+        var atLinePrefix = true
+        for i in oldRange.location..<clamped {
+            let c = oldText.character(at: i)
+            if c == 10 || c == 13 {
+                atLinePrefix = true
+                continue
+            }
+            if c == 32 || c == 9 {
+                continue
+            }
+            if atLinePrefix && c == 62 {  // '>'
+                continue
+            }
+            atLinePrefix = false
             visible += 1
         }
         guard visible > 0 else { return 0 }
         var seen = 0
-        for i in 0..<replacement.length where !isWhitespace(replacement.character(at: i)) {
+        atLinePrefix = true
+        for i in 0..<replacement.length {
+            let c = replacement.character(at: i)
+            if c == 10 || c == 13 {
+                atLinePrefix = true
+                continue
+            }
+            if c == 32 || c == 9 {
+                continue
+            }
+            if atLinePrefix && c == 62 {  // '>'
+                continue
+            }
+            atLinePrefix = false
             seen += 1
             if seen == visible {
                 return i + 1
             }
         }
         return replacement.length
-    }
-
-    private static func isWhitespace(_ c: unichar) -> Bool {
-        c == 32 || c == 9 || c == 10 || c == 13
     }
 }

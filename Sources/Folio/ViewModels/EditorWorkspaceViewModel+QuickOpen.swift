@@ -310,8 +310,13 @@ extension EditorWorkspaceViewModel {
             charOffset += (lines[idx] as NSString).length + 1
         }
         if let col = columnNumber, col > 1, targetIdx < lines.count {
-            let lineLen = (lines[targetIdx] as NSString).length
-            charOffset += min(col - 1, lineLen)
+            let lineText = lines[targetIdx].hasSuffix("\r") ? String(lines[targetIdx].dropLast()) : lines[targetIdx]
+            let targetIndex = lineText.index(
+                lineText.startIndex,
+                offsetBy: col - 1,
+                limitedBy: lineText.endIndex
+            ) ?? lineText.endIndex
+            charOffset += lineText.utf16.distance(from: lineText.startIndex, to: targetIndex)
         }
         let clampedOffset = min(charOffset, (markdownText as NSString).length)
         let range = NSRange(location: clampedOffset, length: 0)

@@ -258,6 +258,9 @@ public struct SelectionComment: Identifiable, Equatable, Sendable {
                 updated.selectedFormattedText = updatedRaw
             }
             return updated
+        } else if commonPrefix <= range.location && NSMaxRange(range) <= oldSuffix && newSuffix == commonPrefix {
+            // Single-hunk pure deletion covering this comment's entire range.
+            return nil
         }
 
         // Fallback for multi-hunk edits (such as 3-way merges) or partial boundary overlaps:

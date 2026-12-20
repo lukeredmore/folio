@@ -219,7 +219,7 @@ package enum LaTeXProjectContext {
             }
             guard let url = resolvedURL else { continue }
             snapshot.inputURLs[path] = url
-            snapshot.inputMacros[path] = resolver.macros(ofInput: url, root: url.deletingLastPathComponent())
+            snapshot.inputMacros[path] = resolver.macros(ofInput: url, root: masterDirectory ?? baseDirectory)
         }
         snapshot.bibEntries = resolver.bibEntries(files: signature.bibFiles, in: baseDirectory)
         snapshot.dependencyPaths = resolver.dependencyPaths

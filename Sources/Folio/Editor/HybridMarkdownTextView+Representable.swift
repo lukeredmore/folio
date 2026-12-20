@@ -170,11 +170,12 @@ public struct HybridMarkdownEditorRepresentable: NSViewRepresentable {
 
         context.coordinator.updateInsets(for: scrollView, textView: textView, theme: viewModel.theme)
 
+        let fileChanged = previousConfiguration?.fileURL != currentConfiguration.fileURL
         if !context.coordinator.isUpdatingFromTextView
-            && context.coordinator.lastKnownTextHash != viewModel.markdownText.hashValue
-            && textView.string != viewModel.markdownText
+            && (fileChanged
+                || (context.coordinator.lastKnownTextHash != viewModel.markdownText.hashValue
+                    && textView.string != viewModel.markdownText))
         {
-            let fileChanged = previousConfiguration?.fileURL != currentConfiguration.fileURL
             let savedSelection = fileChanged ? viewModel.currentSelectedRange : textView.selectedRange()
             textView.applyProgrammaticDocumentText(viewModel.markdownText, selectedRange: savedSelection)
             if fileChanged {

@@ -129,6 +129,14 @@ extension FolioMediaImageCache {
         if let remoteURL = Self.resolveRemoteURL(from: trimmed) {
             return Self.remoteCacheKey(for: remoteURL)
         }
+        if let localURL = resolveLocalFileURL(from: trimmed, baseDirectoryURL: baseDirectoryURL),
+            let attrs = try? FileManager.default.attributesOfItem(atPath: localURL.path)
+        {
+            let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+            let inode = (attrs[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+            return "\(baseDirectoryURL?.path ?? "")|\(trimmed)|\(mtime)|\(size)|\(inode)"
+        }
         return "\(baseDirectoryURL?.path ?? "")|\(trimmed)"
     }
 

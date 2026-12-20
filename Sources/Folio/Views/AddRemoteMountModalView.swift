@@ -298,7 +298,16 @@ public struct AddRemoteMountModalView: View {
 
     private func connectRemote() {
         guard !destinationInput.isEmpty, !isConnecting else { return }
-        let port = Int(portInput.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 22
+        let trimmedPort = portInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let port: Int
+        if trimmedPort.isEmpty {
+            port = 22
+        } else if let parsedPort = Int(trimmedPort), (1...65535).contains(parsedPort) {
+            port = parsedPort
+        } else {
+            validationError = "Port must be a number between 1 and 65535."
+            return
+        }
         let keyPath = identityFileInput.trimmingCharacters(in: .whitespacesAndNewlines)
         let customLabel = displayNameInput.trimmingCharacters(in: .whitespacesAndNewlines)
 

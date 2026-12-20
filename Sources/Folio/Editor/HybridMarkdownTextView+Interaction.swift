@@ -309,8 +309,15 @@ extension HybridMarkdownTextView {
 
         switch action.kind {
         case 1:
-            if shouldChangeText(in: lineRange, replacementString: "\n") {
-                replaceCharacters(in: lineRange, with: "\n")
+            let lineEnd = NSMaxRange(lineRange)
+            let hasTrailingNewline = lineRange.length > 0 && nsStr.character(at: lineEnd - 1) == 0x0A
+            let lineContentEnd = hasTrailingNewline ? lineEnd - 1 : lineEnd
+            let targetRange =
+                sel.location < lineContentEnd
+                ? NSRange(location: lineRange.location, length: sel.location - lineRange.location)
+                : lineRange
+            if shouldChangeText(in: targetRange, replacementString: "\n") {
+                replaceCharacters(in: targetRange, with: "\n")
                 didChangeText()
             }
             return

@@ -194,7 +194,7 @@ public final class MarkdownLiveStyler {
         return false
     }
 
-    /// True when every checkpoint boundary has zero unclosed `{` braces (outside `%` comments),
+    /// True when every checkpoint boundary has zero unclosed `{` braces,
     /// ensuring no macro definition in `text` spans across a checkpoint into a later paragraph.
     static func areBracesBalancedAtCheckpoints(
         in text: NSString,
@@ -203,28 +203,18 @@ public final class MarkdownLiveStyler {
     ) -> Bool {
         guard hasMacroKeywords, !checkpoints.isEmpty else { return true }
         var depth = 0
-        var inComment = false
         var cursor = 0
         for checkpoint in checkpoints {
             let boundary = NSMaxRange(checkpoint.lineRange)
             while cursor < boundary && cursor < text.length {
                 let ch = text.character(at: cursor)
-                if ch == 0x0A {
-                    inComment = false
-                    cursor += 1
-                    continue
-                }
-                if inComment {
-                    cursor += 1
-                    continue
-                }
                 if ch == 0x5C {
-                    cursor = cursor + 1 < boundary ? cursor + 2 : cursor + 1
-                    continue
-                }
-                if ch == 0x25 {
-                    inComment = true
-                    cursor += 1
+                    let next = cursor + 1
+                    if next < boundary && next < text.length && text.character(at: next) != 0x0A {
+                        cursor += 2
+                    } else {
+                        cursor += 1
+                    }
                     continue
                 }
                 if ch == 0x7B {

@@ -229,9 +229,24 @@ public struct StatusBarView: View {
                     + " — Click to inspect diff or undo"
             )
         } else if viewModel.currentFileURL != nil {
-            Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(.tertiary)
-                .help("Auto-saved — All edits are automatically saved to disk and infinitely undoable")
+            if viewModel.isDirty {
+                Image(systemName: "circle.fill")
+                    .font(.system(size: 7))
+                    .foregroundStyle(.orange)
+                    .help(
+                        viewModel.autoSaveEnabled
+                            ? "Unsaved changes — Waiting to save to disk"
+                            : "Unsaved changes — Press Cmd+S to save"
+                    )
+            } else if !viewModel.autoSaveEnabled {
+                Image(systemName: "checkmark.circle")
+                    .foregroundStyle(.tertiary)
+                    .help("Saved — Auto-save is disabled")
+            } else {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.tertiary)
+                    .help("Auto-saved — All edits are automatically saved to disk and infinitely undoable")
+            }
         }
     }
 

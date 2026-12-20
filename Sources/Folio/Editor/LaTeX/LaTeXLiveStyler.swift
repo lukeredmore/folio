@@ -165,7 +165,7 @@ public enum LaTeXLiveStyler {
 
         if sourceCodeMode {
             LaTeXBlockStyleCache.invalidate()
-            let headings = extractLaTeXOutlineHeadings(docIndex: docIndex)
+            let headings = extractLaTeXOutlineHeadings(docIndex: docIndex, in: nsString)
             let codeFont = docIndex.codeFont(size: effectiveBaseSize * 0.94, fallbackTheme: theme)
             storage.beginEditing()
             storage.setAttributes(baseAttributes, range: fullRange)
@@ -279,18 +279,30 @@ public enum LaTeXLiveStyler {
         LaTeXStylePass.richTextLineStep(lines)
     }
 
-    private static func extractLaTeXOutlineHeadings(docIndex: LaTeXDocumentIndex) -> [OutlineHeading] {
+    private static func extractLaTeXOutlineHeadings(
+        docIndex: LaTeXDocumentIndex,
+        in text: NSString
+    ) -> [OutlineHeading] {
         let sortedLocs = docIndex.lineSectionNumbers.keys.sorted()
         var result: [OutlineHeading] = []
-        for (i, loc) in sortedLocs.enumerated() {
+        var cursor = 0
+        var lineNumber = 1
+        for loc in sortedLocs {
             guard let info = docIndex.lineSectionNumbers[loc] else { continue }
+            let clamped = min(loc, text.length)
+            while cursor < clamped {
+                if text.character(at: cursor) == 0x0A {
+                    lineNumber += 1
+                }
+                cursor += 1
+            }
             let display = info.number.isEmpty ? info.title : "\(info.number) \(info.title)"
             result.append(
                 OutlineHeading(
                     level: info.level,
                     title: display,
                     characterLocation: loc,
-                    lineNumber: i + 1
+                    lineNumber: lineNumber
                 ))
         }
         return result
