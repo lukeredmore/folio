@@ -204,4 +204,84 @@ final class SoftLineBreakTests: XCTestCase {
         let newWordLoc = newText.range(of: "word").location + 1
         XCTAssertEqual(mapped, newWordLoc)
     }
+
+    func testAdjacentEqualMetricInlineMathSpansBlockMidSpanBreaksAfterCoalescing() {
+        let storage = NSTextStorage(string: "$x$$y$.")
+        let firstSpan = MarkdownLiveStyler.InlineMathLayoutInfo(
+            range: NSRange(location: 0, length: 3),
+            width: 12,
+            ascent: 10,
+            descent: 3,
+            padding: 2
+        )
+        let secondSpan = MarkdownLiveStyler.InlineMathLayoutInfo(
+            range: NSRange(location: 3, length: 3),
+            width: 12,
+            ascent: 10,
+            descent: 3,
+            padding: 2
+        )
+        storage.addAttribute(
+            MarkdownLiveStyler.inlineMathSpanAttributeKey,
+            value: firstSpan,
+            range: NSRange(location: 0, length: 3)
+        )
+        storage.addAttribute(
+            MarkdownLiveStyler.inlineMathSpanAttributeKey,
+            value: secondSpan,
+            range: NSRange(location: 3, length: 3)
+        )
+
+        let layoutManager = NSLayoutManager()
+        storage.addLayoutManager(layoutManager)
+        let delegate = SoftLineBreakLayoutDelegate()
+
+        // NSTextStorage coalesces both runs into 0..<6; mid-span breaks must be blocked in both spans.
+        XCTAssertFalse(delegate.shouldAllowBreak(beforeCharacterAt: 1, in: layoutManager))
+        XCTAssertFalse(delegate.shouldAllowBreak(beforeCharacterAt: 2, in: layoutManager))
+        XCTAssertTrue(delegate.shouldAllowBreak(beforeCharacterAt: 3, in: layoutManager))
+        XCTAssertFalse(delegate.shouldAllowBreak(beforeCharacterAt: 4, in: layoutManager))
+        XCTAssertFalse(delegate.shouldAllowBreak(beforeCharacterAt: 5, in: layoutManager))
+        // Trailing '.' at index 6 stays attached to the second span.
+        XCTAssertFalse(delegate.shouldAllowBreak(beforeCharacterAt: 6, in: layoutManager))
+    }
+
+    func testMultilineSelectionUnfoldsAllSelectedLinesWithoutUnfoldingTrailingLine() {
+        let doc = "**first**\n*second*\n`third`"
+        let nsDoc = doc as NSString
+        let storage = NSTextStorage(string: doc)
+        let multiLineSel = NSRange(location: 2, length: nsDoc.range(of: "sec").location + 3 - 2)
+        MarkdownLiveStyler.applyStyles(
+            to: storage,
+            theme: .daylight,
+            sourceCodeMode: false,
+            focusMode: false,
+            selectedRange: multiLineSel,
+            containerWidth: 600
+        )
+
+        let firstMarkerFont = storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        let secondMarkerLoc = nsDoc.range(of: "*second*").location
+        let secondMarkerFont = storage.attribute(.font, at: secondMarkerLoc, effectiveRange: nil) as? NSFont
+        let thirdMarkerLoc = nsDoc.range(of: "`third`").location
+        let thirdMarkerFont = storage.attribute(.font, at: thirdMarkerLoc, effectiveRange: nil) as? NSFont
+
+        XCTAssertGreaterThan(firstMarkerFont?.pointSize ?? 0, 1.0)
+        XCTAssertGreaterThan(secondMarkerFont?.pointSize ?? 0, 1.0)
+        XCTAssertLessThanOrEqual(thirdMarkerFont?.pointSize ?? 99, 0.2)
+
+        // Selection ending right after '\n' at the end of line 1 must not unfold line 2.
+        let line1WithNewline = NSRange(location: 0, length: nsDoc.range(of: "\n").location + 1)
+        let storage2 = NSTextStorage(string: doc)
+        MarkdownLiveStyler.applyStyles(
+            to: storage2,
+            theme: .daylight,
+            sourceCodeMode: false,
+            focusMode: false,
+            selectedRange: line1WithNewline,
+            containerWidth: 600
+        )
+        let secondAfterNewlineFont = storage2.attribute(.font, at: secondMarkerLoc, effectiveRange: nil) as? NSFont
+        XCTAssertLessThanOrEqual(secondAfterNewlineFont?.pointSize ?? 99, 0.2)
+    }
 }

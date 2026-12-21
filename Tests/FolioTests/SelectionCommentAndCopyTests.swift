@@ -394,4 +394,57 @@ final class SelectionCommentAndCopyTests: XCTestCase {
         let afterDelete = "Keep foo.\n\n"
         XCTAssertNil(comment.reconciled(from: original, to: afterDelete))
     }
+
+    func testWorkspaceReplaceInInactiveFileRecordsUndoAndReconcilesCompanionComments() throws {
+        let dir = try makeTemporaryDirectory("folio-inactive-replace")
+        let activeURL = dir.appendingPathComponent("active.md")
+        let inactiveURL = dir.appendingPathComponent("notes.md")
+        try "# Active\n\nNothing to change.\n".write(to: activeURL, atomically: true, encoding: .utf8)
+        let initialInactive = "# Notes\n\nPrefix oldToken middle.\n\nTarget sentence to keep.\n"
+        try initialInactive.write(to: inactiveURL, atomically: true, encoding: .utf8)
+
+        let nsInactive = initialInactive as NSString
+        let targetRange = nsInactive.range(of: "Target sentence to keep.")
+        let comment = SelectionComment(
+            range: targetRange,
+            selectedRawText: "Target sentence to keep.",
+            selectedFormattedText: "Target sentence to keep.",
+            commentText: "Keep this comment aligned after workspace replace"
+        )
+        let companionURL = SelectionComment.companionCommentsURL(for: inactiveURL)
+        let serialized = SelectionComment.serializeCompanionMarkdown(
+            [comment],
+            documentTitle: "notes.md",
+            fileURL: inactiveURL,
+            documentText: initialInactive
+        )
+        try serialized.write(to: companionURL, atomically: true, encoding: .utf8)
+
+        let vm = makeViewModelWithoutAutosave()
+        vm.loadWorkspaceFolder(dir)
+        vm.openFile(at: activeURL)
+
+        vm.workspaceSearchQuery = "oldToken"
+        vm.workspaceReplaceQuery = "expandedNewToken"
+        let modifiedCount = vm.replaceAllInWorkspace()
+        XCTAssertEqual(modifiedCount, 1)
+
+        let updatedInactive = try String(contentsOf: inactiveURL, encoding: .utf8)
+        XCTAssertTrue(updatedInactive.contains("expandedNewToken"))
+
+        let timeline = vm.undoTimeline(for: inactiveURL)
+        XCTAssertEqual(timeline.undoStack.count, 1)
+        XCTAssertEqual(timeline.undoStack.first?.previousText, initialInactive)
+        XCTAssertEqual(timeline.undoStack.first?.newText, updatedInactive)
+        XCTAssertEqual(timeline.undoStack.first?.origin, .findReplace)
+
+        let updatedCompanion = try String(contentsOf: companionURL, encoding: .utf8)
+        let reconciledComments = SelectionComment.parseCompanionMarkdown(
+            updatedCompanion,
+            inDocumentText: updatedInactive
+        )
+        XCTAssertEqual(reconciledComments.count, 1)
+        let expectedRange = (updatedInactive as NSString).range(of: "Target sentence to keep.")
+        XCTAssertEqual(reconciledComments.first?.range, expectedRange)
+    }
 }

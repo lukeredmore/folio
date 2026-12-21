@@ -93,8 +93,14 @@ final class MarkdownStylePass {
         self.string = resolvedString
         self.nsString = resolvedNS
         fullLength = resolvedNS.length
+        let clampedStart = max(0, min(selectedRange.location, fullLength))
+        let clampedEnd = max(clampedStart, min(NSMaxRange(selectedRange), fullLength))
+        let effectiveEnd =
+            (clampedEnd > clampedStart && resolvedNS.character(at: clampedEnd - 1) == 0x0A)
+            ? clampedEnd - 1
+            : clampedEnd
         activeLineRange = resolvedNS.lineRange(
-            for: NSRange(location: min(selectedRange.location, fullLength), length: 0)
+            for: NSRange(location: clampedStart, length: effectiveEnd - clampedStart)
         )
 
         let theme = parameters.theme
