@@ -261,18 +261,27 @@ final class RemoteGIFAndVideoMediaTests: XCTestCase {
     func testDecodeAnimatedFramesCapsFrameCount() throws {
         let frameCount = FolioMediaImageCache.maxAnimatedFrameCount + 25
         let mutableData = NSMutableData()
-        guard let dest = CGImageDestinationCreateWithData(mutableData, UTType.gif.identifier as CFString, frameCount, nil) else {
-            XCTFail("Failed to create GIF destination")
+        guard let dest = CGImageDestinationCreateWithData(mutableData, UTType.png.identifier as CFString, frameCount, nil) else {
+            XCTFail("Failed to create APNG destination")
             return
         }
-        let img = NSImage(size: NSSize(width: 2, height: 2))
-        img.lockFocus()
-        NSColor.systemBlue.setFill()
-        NSBezierPath(rect: NSRect(x: 0, y: 0, width: 2, height: 2)).fill()
-        img.unlockFocus()
-        let cgImage = try XCTUnwrap(img.cgImage(forProposedRect: nil, context: nil, hints: nil))
-        let frameProps = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.05]] as CFDictionary
-        for _ in 0..<frameCount {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+        let frameProps = [kCGImagePropertyPNGDictionary: [kCGImagePropertyAPNGDelayTime: 0.05]] as CFDictionary
+        for idx in 0..<frameCount {
+            let ctx = try XCTUnwrap(
+                CGContext(
+                    data: nil,
+                    width: 2,
+                    height: 2,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 8,
+                    space: colorSpace,
+                    bitmapInfo: bitmapInfo
+                ))
+            ctx.setFillColor(red: CGFloat(idx % 251) / 250.0, green: 0.2, blue: 0.8, alpha: 1.0)
+            ctx.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+            let cgImage = try XCTUnwrap(ctx.makeImage())
             CGImageDestinationAddImage(dest, cgImage, frameProps)
         }
         XCTAssertTrue(CGImageDestinationFinalize(dest))
