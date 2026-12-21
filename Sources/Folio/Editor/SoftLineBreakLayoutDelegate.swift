@@ -98,7 +98,7 @@ package final class SoftLineBreakLayoutDelegate: NSObject, NSLayoutManagerDelega
         return true
     }
 
-    private func shouldAllowBreak(beforeCharacterAt charIndex: Int, in layoutManager: NSLayoutManager) -> Bool {
+    func shouldAllowBreak(beforeCharacterAt charIndex: Int, in layoutManager: NSLayoutManager) -> Bool {
         guard charIndex > 0,
             let storage = layoutManager.textStorage,
             charIndex <= storage.length
@@ -107,13 +107,17 @@ package final class SoftLineBreakLayoutDelegate: NSObject, NSLayoutManagerDelega
         if let prevInfo = storage.attribute(
             MarkdownLiveStyler.inlineMathSpanAttributeKey,
             at: charIndex - 1,
-            effectiveRange: &effectiveSpanRange
+            longestEffectiveRange: &effectiveSpanRange,
+            in: NSRange(location: 0, length: storage.length)
         ) as? MarkdownLiveStyler.InlineMathLayoutInfo {
-            let spanEnd = effectiveSpanRange.location + prevInfo.range.length
-            if charIndex < spanEnd {
+            let spanLength = max(1, prevInfo.range.length)
+            let runEnd = NSMaxRange(effectiveSpanRange)
+            let offsetInRun = charIndex - effectiveSpanRange.location
+            let isAtSpanBoundary = offsetInRun % spanLength == 0
+            if !isAtSpanBoundary && charIndex < runEnd {
                 return false
             }
-            if charIndex == spanEnd, charIndex < storage.length {
+            if charIndex == runEnd || isAtSpanBoundary, charIndex < storage.length {
                 let ch = (storage.string as NSString).character(at: charIndex)
                 if isAttachedTrailingPunctuation(ch) {
                     return false

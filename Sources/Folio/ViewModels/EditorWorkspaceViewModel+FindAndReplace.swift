@@ -223,14 +223,10 @@ extension EditorWorkspaceViewModel {
                     range: NSRange(location: 0, length: nsLen),
                     withTemplate: template
                 )
-                if updated != diskText {
-                    if (try? Data(updated.utf8).write(to: fileNode.url, options: .atomic)) != nil {
-                        if remoteWorkspaceManager.isRemoteURL(fileNode.url) {
-                            enqueueRemoteUpload(updated, to: fileNode.url)
-                        }
-                        windowRegistry?.fileWasWritten(fileNode.url, content: updated, by: self)
-                        modifiedFilesCount += 1
-                    }
+                if updated != diskText,
+                    applyWorkspaceReplacementToInactiveFile(at: fileNode.url, from: diskText, to: updated)
+                {
+                    modifiedFilesCount += 1
                 }
             }
         }
@@ -274,16 +270,92 @@ extension EditorWorkspaceViewModel {
                 range: match.matchRangeInFile,
                 withTemplate: template
             )
-            if updated != diskText,
-                (try? Data(updated.utf8).write(to: match.fileURL, options: .atomic)) != nil
-            {
-                if remoteWorkspaceManager.isRemoteURL(match.fileURL) {
-                    enqueueRemoteUpload(updated, to: match.fileURL)
-                }
-                windowRegistry?.fileWasWritten(match.fileURL, content: updated, by: self)
+            if updated != diskText {
+                _ = applyWorkspaceReplacementToInactiveFile(at: match.fileURL, from: diskText, to: updated)
             }
         }
         performWorkspaceSearch()
+    }
+
+    private func applyWorkspaceReplacementToInactiveFile(
+        at fileURL: URL,
+        from previousText: String,
+        to updated: String
+    ) -> Bool {
+        guard (try? Data(updated.utf8).write(to: fileURL, options: .atomic)) != nil else {
+            return false
+        }
+
+        let key = undoTimelineKey(for: fileURL)
+        var timeline = perFileUndoTimelines[key] ?? DocumentUndoTimeline()
+        let entry = DocumentUndoEntry(
+            previousText: previousText,
+            newText: updated,
+            previousSelectedRange: NSRange(location: 0, length: 0),
+            newSelectedRange: NSRange(location: 0, length: 0),
+            timestamp: Date(),
+            origin: .findReplace,
+            summary: "Replace in Files"
+        )
+        timeline.undoStack.append(entry)
+        if timeline.undoStack.count > Self.maxInMemoryUndoEntriesPerFile {
+            timeline.undoStack.removeFirst(timeline.undoStack.count - Self.maxInMemoryUndoEntriesPerFile)
+        }
+        timeline.redoStack.removeAll()
+        perFileUndoTimelines[key] = timeline
+        schedulePersistUndoTimelines()
+
+        reconcileCompanionCommentsForInactiveFile(at: fileURL, from: previousText, to: updated)
+
+        if remoteWorkspaceManager.isRemoteURL(fileURL) {
+            enqueueRemoteUpload(updated, to: fileURL)
+        }
+        windowRegistry?.fileWasWritten(fileURL, content: updated, by: self)
+        return true
+    }
+
+    private func reconcileCompanionCommentsForInactiveFile(
+        at fileURL: URL,
+        from previousText: String,
+        to updated: String
+    ) {
+        let fm = FileManager.default
+        let primaryURL = SelectionComment.companionCommentsURL(for: fileURL)
+        for candidateURL in SelectionComment.candidateCompanionURLs(for: fileURL) {
+            guard fm.fileExists(atPath: candidateURL.path),
+                let rawCompanion = try? String(contentsOf: candidateURL, encoding: .utf8)
+            else { continue }
+
+            let parsed = SelectionComment.parseCompanionMarkdown(
+                rawCompanion,
+                inDocumentText: previousText,
+                theme: theme,
+                typography: typography
+            )
+            let reconciled = parsed.compactMap { $0.reconciled(from: previousText, to: updated) }
+            if reconciled.isEmpty {
+                if remoteWorkspaceManager.isRemoteURL(candidateURL) {
+                    enqueueRemoteDelete(at: candidateURL)
+                } else {
+                    try? fm.removeItem(at: candidateURL)
+                }
+            } else {
+                let serialized = SelectionComment.serializeCompanionMarkdown(
+                    reconciled,
+                    documentTitle: fileURL.lastPathComponent,
+                    fileURL: fileURL,
+                    workspaceFolderURL: workspaceFolderURL,
+                    documentText: updated
+                )
+                if !serialized.isEmpty,
+                    (try? Data(serialized.utf8).write(to: primaryURL, options: .atomic)) != nil,
+                    remoteWorkspaceManager.isRemoteURL(primaryURL)
+                {
+                    enqueueRemoteUpload(serialized, to: primaryURL)
+                }
+            }
+            return
+        }
     }
 
     private func applyWorkspaceReplacementToActiveDocument(_ updated: String) {
