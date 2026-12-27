@@ -176,6 +176,10 @@ _EDITOR_TESTS = [
     "Tests/FolioTests/WikiBlockMarkupTests.swift",
 ]
 
+_QUICKLOOK_TESTS = [
+    "Tests/FolioTests/QuickLookPreviewTests.swift",
+]
+
 _LATEX_TESTS = [
     "Tests/FolioTests/LaTeXArrayAlternativesTests.swift",
     "Tests/FolioTests/LaTeXBasicTeXRenderingTests.swift",
@@ -335,7 +339,7 @@ swift_library(
     testonly = True,
     srcs = glob(
         ["Tests/FolioTests/*Tests.swift"],
-        exclude = _EDITOR_TESTS + _LATEX_TESTS + _WORKSPACE_TESTS + [_RESTYLE_EQUIVALENCE_TESTS] + _PERF_TESTS,
+        exclude = _EDITOR_TESTS + _LATEX_TESTS + _WORKSPACE_TESTS + _QUICKLOOK_TESTS + [_RESTYLE_EQUIVALENCE_TESTS] + _PERF_TESTS,
     ),
     copts = _SWIFT_TEST_COPTS,
     module_name = "FolioUITestsLib",
@@ -359,11 +363,34 @@ swift_test(
     deps = [":FolioUITestsLib"],
 )
 
+swift_library(
+    name = "FolioQuickLookTestsLib",
+    testonly = True,
+    srcs = _QUICKLOOK_TESTS,
+    copts = _SWIFT_TEST_COPTS,
+    module_name = "FolioQuickLookTestsLib",
+    deps = [
+        ":FolioEditor",
+        ":FolioModels",
+        "//macos/FolioQuickLook:FolioQuickLookLib",
+    ],
+    alwayslink = True,
+)
+
+swift_test(
+    name = "FolioQuickLookTests",
+    copts = _SWIFT_TEST_COPTS,
+    data = _SWIFT_TEST_DATA,
+    linkopts = _SWIFT_TEST_LINKOPTS,
+    deps = [":FolioQuickLookTestsLib"],
+)
+
 test_suite(
     name = "FolioTests",
     tests = [
         ":FolioEditorTests",
         ":FolioLaTeXTests",
+        ":FolioQuickLookTests",
         ":FolioUITests",
         ":FolioWorkspaceTests",
     ],
@@ -438,6 +465,7 @@ macos_build_test(
         ":FolioEditorTestsLib",
         ":FolioLaTeXTestsLib",
         ":FolioPerfTestsLib",
+        ":FolioQuickLookTestsLib",
         ":FolioRestyleEquivalenceTestsLib",
         ":FolioUITestsLib",
         ":FolioWorkspaceTestsLib",
@@ -450,7 +478,10 @@ swift_format_test(
     srcs = glob([
         "Sources/**/*.swift",
         "Tests/**/*.swift",
-    ]) + ["//macos/FolioApp:swift_srcs"],
+    ]) + [
+        "//macos/FolioApp:swift_srcs",
+        "//macos/FolioQuickLook:swift_srcs",
+    ],
     config = ".swift-format",
 )
 
