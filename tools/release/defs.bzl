@@ -22,7 +22,7 @@ def _folio_info_plist_impl(ctx):
     release = _is_release(ctx)
     inputs = [ctx.file.src, ctx.file.cargo_toml]
     args = ctx.actions.args()
-    args.add_all([out, ctx.file.src, ctx.file.cargo_toml, ctx.attr.short_version, ctx.attr.dev_bundle_name])
+    args.add_all([out, ctx.file.src, ctx.file.cargo_toml, ctx.attr.short_version, ctx.attr.dev_bundle_name, "1" if ctx.attr.set_icon else "0"])
     if release:
         inputs.append(ctx.info_file)
         args.add(ctx.info_file)
@@ -39,7 +39,8 @@ src="$2"
 cargo_toml="$3"
 short_version="$4"
 dev_bundle_name="$5"
-status_file="${6:-}"
+set_icon="$6"
+status_file="${7:-}"
 """ + _STAMP_FUNCTION + """
 engine_version="$(/usr/bin/awk -F'"' '/^version[[:space:]]*=/ { print $2; exit }' "$cargo_toml")"
 if [[ -z "$engine_version" ]]; then
@@ -73,7 +74,9 @@ if [[ -z "$status_file" ]]; then
     /usr/bin/plutil -replace "CFBundleDocumentTypes.$i.LSHandlerRank" -string None "$out"
   done
 fi
-/usr/bin/plutil -insert CFBundleIconFile -string "$icon" "$out"
+if [[ "$set_icon" == "1" ]]; then
+  /usr/bin/plutil -insert CFBundleIconFile -string "$icon" "$out"
+fi
 /usr/bin/plutil -insert CFBundleShortVersionString -string "$short_version" "$out"
 /usr/bin/plutil -insert CFBundleVersion -string "$build_number" "$out"
 /usr/bin/plutil -insert FolioBuildChannel -string "$channel" "$out"
@@ -108,6 +111,10 @@ type's LSHandlerRank to None. Release builds keep the values in `src`.
         "short_version": attr.string(
             mandatory = True,
             doc = "CFBundleShortVersionString. FOLIO_VERSION overrides it in release builds.",
+        ),
+        "set_icon": attr.bool(
+            default = True,
+            doc = "Whether to stamp CFBundleIconFile.",
         ),
         "_release": attr.label(default = _RELEASE_FLAG),
     },
@@ -202,8 +209,14 @@ if [[ -n "$identity" && "$identity" != "-" ]]; then
   signed=1
 fi
 if (( signed )); then
-  # rules_apple signs ad hoc; re-sign the copy with the hardened runtime, as build_app.sh did.
-  /usr/bin/codesign --force --deep --options runtime --timestamp --sign "$identity" "$stage/${app##*/}"
+  # Sign embedded app extensions inside-out preserving their entitlements before signing the outer app.
+  for plugin in "$stage/${app##*/}/Contents/PlugIns/"*.appex; do
+    if [[ -d "$plugin" ]]; then
+      /usr/bin/codesign --force --options runtime --timestamp --preserve-metadata=entitlements --sign "$identity" "$plugin"
+    fi
+  done
+  /usr/bin/codesign --force --options runtime --timestamp --sign "$identity" "$stage/${app##*/}"
+  /usr/bin/codesign --verify --deep --strict "$stage/${app##*/}"
 fi
 /bin/ln -s /Applications "$stage/Applications"
 /usr/bin/hdiutil create -quiet -volname "$volume_name" -srcfolder "$stage" -ov -format UDZO "$out"

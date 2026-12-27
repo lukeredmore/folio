@@ -18,19 +18,19 @@ public final class EditorPreferencesStore {
 
     // MARK: - UserDefaults Keys
 
-    public nonisolated static let typographyDefaultsKey = "Folio.EditorTypographySettings.v2"
-    public nonisolated static let customThemesDefaultsKey = "Folio.CustomEditorThemes.v1"
-    public nonisolated static let activeThemeDataDefaultsKey = "Folio.ActiveEditorThemeData.v1"
+    public nonisolated static let typographyDefaultsKey = FolioPreferenceKeys.typography
+    public nonisolated static let customThemesDefaultsKey = FolioPreferenceKeys.customThemes
+    public nonisolated static let activeThemeDataDefaultsKey = FolioPreferenceKeys.activeThemeData
     public nonisolated static let recentFilePathsDefaultsKey = "Folio.RecentFilePaths.v1"
-    public nonisolated static let themeDefaultsKey = "Folio.EditorTheme.v1"
-    public nonisolated static let appearanceModeDefaultsKey = "Folio.AppearanceMode.v1"
+    public nonisolated static let themeDefaultsKey = FolioPreferenceKeys.theme
+    public nonisolated static let appearanceModeDefaultsKey = FolioPreferenceKeys.appearanceMode
     public nonisolated static let sourceCodeModeDefaultsKey = "Folio.SourceCodeMode.v1"
     public nonisolated static let focusModeDefaultsKey = "Folio.FocusMode.v1"
     public nonisolated static let typewriterModeDefaultsKey = "Folio.TypewriterMode.v1"
     public nonisolated static let spellCheckEnabledDefaultsKey = "Folio.SpellCheckEnabled.v1"
     public nonisolated static let sourceLineWidthDefaultsKey = "Folio.SourceLineWidth.v1"
-    public nonisolated static let textAlignmentDefaultsKey = "Folio.TextAlignment.v1"
-    public nonisolated static let tableLayoutModeDefaultsKey = "Folio.TableLayoutMode.v1"
+    public nonisolated static let textAlignmentDefaultsKey = FolioPreferenceKeys.textAlignment
+    public nonisolated static let tableLayoutModeDefaultsKey = FolioPreferenceKeys.tableLayoutMode
     public nonisolated static let printPaperSizeDefaultsKey = "Folio.PrintPaperSize.v1"
     public nonisolated static let printOrientationDefaultsKey = "Folio.PrintOrientation.v1"
     public nonisolated static let printMarginsDefaultsKey = "Folio.PrintMargins.v1"
@@ -501,20 +501,7 @@ public final class EditorPreferencesStore {
     // MARK: - Theme & Typography Operations
 
     public static func mergeAvailableThemes(customThemes: [EditorTheme]) -> [EditorTheme] {
-        let presets = EditorTheme.builtInThemes.map { preset -> EditorTheme in
-            if let savedOverride = customThemes.first(where: {
-                $0.id.caseInsensitiveCompare(preset.id) == .orderedSame || $0.name.caseInsensitiveCompare(preset.name) == .orderedSame
-            }) {
-                return savedOverride
-            }
-            return preset
-        }
-        let nonPresetCustom = customThemes.filter { custom in
-            !EditorTheme.builtInThemes.contains(where: {
-                $0.id.caseInsensitiveCompare(custom.id) == .orderedSame || $0.name.caseInsensitiveCompare(custom.name) == .orderedSame
-            })
-        }
-        return presets + nonPresetCustom
+        FolioPreviewPreferences.mergeAvailableThemes(customThemes: customThemes)
     }
 
     public var availableThemes: [EditorTheme] {

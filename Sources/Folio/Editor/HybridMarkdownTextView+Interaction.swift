@@ -78,7 +78,7 @@ extension HybridMarkdownTextView {
 
     public override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        if NSEvent.pressedMouseButtons == 0, updateTableHoverState(at: point) {
+        if isEditable, NSEvent.pressedMouseButtons == 0, updateTableHoverState(at: point) {
             return
         }
         if NSEvent.pressedMouseButtons == 0, let hoveredComment = comment(at: point) {
@@ -189,7 +189,7 @@ extension HybridMarkdownTextView {
     public override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
 
-        if handleTableMouseDown(at: point, event: event) {
+        if isEditable, handleTableMouseDown(at: point, event: event) {
             return
         }
 
@@ -210,7 +210,7 @@ extension HybridMarkdownTextView {
             return
         }
 
-        if !isSourceCodeMode, let layoutManager = self.layoutManager {
+        if isEditable, !isSourceCodeMode, let layoutManager = self.layoutManager {
             let origin = self.textContainerOrigin
             let fullContentWidth = self.bounds.width - origin.x * 2
             let contentWidth = proseColumnWidth > 0 ? proseColumnWidth : fullContentWidth
@@ -241,7 +241,7 @@ extension HybridMarkdownTextView {
             }
         }
 
-        if toggleTaskCheckboxIfHit(at: point) {
+        if isEditable, toggleTaskCheckboxIfHit(at: point) {
             return
         }
 

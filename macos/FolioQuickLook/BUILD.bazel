@@ -1,0 +1,67 @@
+load("@build_bazel_rules_apple//apple:macos.bzl", "macos_extension")
+load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library")
+load("//tools/release:defs.bzl", "folio_info_plist")
+
+package(default_visibility = ["//visibility:public"])
+
+RELEASE_BUNDLE_ID = "app.folio.macos.quicklook"
+
+DEV_BUNDLE_ID = "app.folio.macos.dev.quicklook"
+
+exports_files([
+    "BUILD.bazel",
+    "FolioQuickLook.entitlements",
+    "Info.plist",
+])
+
+filegroup(
+    name = "swift_srcs",
+    srcs = glob(["*.swift"]),
+)
+
+swift_library(
+    name = "FolioQuickLookLib",
+    srcs = glob(["*.swift"]),
+    copts = [
+        "-DFOLIO_NO_MAIN",
+        "-package-name",
+        "Folio",
+        "-swift-version",
+        "6",
+        "-warnings-as-errors",
+    ],
+    module_name = "FolioQuickLookLib",
+    deps = [
+        "//:FolioEditor",
+        "//:FolioModels",
+        "//core/folio_engine:folio_engine_ffi",
+        "@swift_math//:SwiftMath",
+    ],
+)
+
+folio_info_plist(
+    name = "StampedInfoPlist",
+    src = "Info.plist",
+    cargo_toml = "//core/folio_engine:Cargo.toml",
+    dev_bundle_name = "Folio Dev Quick Look",
+    set_icon = False,
+    short_version = "1.0.0",
+)
+
+macos_extension(
+    name = "FolioQuickLook",
+    bundle_id = select({
+        "//tools/release:release_build": RELEASE_BUNDLE_ID,
+        "//conditions:default": DEV_BUNDLE_ID,
+    }),
+    bundle_name = "FolioQuickLook",
+    entitlements = "FolioQuickLook.entitlements",
+    infoplists = [":StampedInfoPlist"],
+    minimum_os_version = "26.0",
+    resources = [
+        "@swift_math//:math_fonts_bundle",
+    ],
+    deps = [
+        ":FolioQuickLookLib",
+    ],
+)

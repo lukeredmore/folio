@@ -56,6 +56,9 @@ macos_application(
         "//conditions:default": DEV_BUNDLE_ID,
     }),
     bundle_name = "Folio",
+    extensions = [
+        "//macos/FolioQuickLook:FolioQuickLook",
+    ],
     infoplists = [":StampedInfoPlist"],
     minimum_os_version = "26.0",
     resources = [
@@ -122,6 +125,7 @@ input_hash(
         "//:MODULE.bazel",
         "//:MODULE.bazel.lock",
         "//core/folio_engine:BUILD.bazel",
+        "//macos/FolioQuickLook:BUILD.bazel",
         "//third_party:BUILD.bazel",
         "//third_party:upstream_deps.bzl",
         "//tools/release:BUILD.bazel",
