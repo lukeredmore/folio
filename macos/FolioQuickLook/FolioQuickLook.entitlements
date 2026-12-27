@@ -13,5 +13,10 @@
         <string>app.folio.macos</string>
         <string>app.folio.macos.dev</string>
     </array>
+    <key>com.apple.security.temporary-exception.files.home-relative-path.read-write</key>
+    <array>
+        <string>/Library/Application Support/Folio/QuickLookAuth/</string>
+        <string>/Library/Application Support/Folio-app.folio.macos.dev/QuickLookAuth/</string>
+    </array>
 </dict>
 </plist>

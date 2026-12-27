@@ -2,7 +2,39 @@ import AppKit
 import FolioEditor
 import FolioModels
 import FolioQuickLookLib
+import os
 import XCTest
+
+private final class StubURLProtocol: URLProtocol, @unchecked Sendable {
+    private static let handlerLock = OSAllocatedUnfairLock<(@Sendable (URLRequest) throws -> (HTTPURLResponse, Data))?>(
+        initialState: nil
+    )
+
+    static func setHandler(_ handler: (@Sendable (URLRequest) throws -> (HTTPURLResponse, Data))?) {
+        handlerLock.withLock { $0 = handler }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let handler = Self.handlerLock.withLock { $0 }
+        guard let handler else {
+            client?.urlProtocol(self, didFailWithError: URLError(.unknown))
+            return
+        }
+        do {
+            let (response, data) = try handler(request)
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    override func stopLoading() {}
+}
 
 final class QuickLookPreviewTests: XCTestCase {
 
@@ -182,5 +214,167 @@ final class QuickLookPreviewTests: XCTestCase {
         }
         wait(for: [gdocExpectation], timeout: 5.0)
         XCTAssertTrue(controller.view.subviews.contains { $0 is NSTextField })
+    }
+
+    // MARK: - Google Drive OAuth, PKCE, Store & PDF Export
+
+    func testParseGoogleCredentialsJSON() throws {
+        let wrapped = Data(
+            #"{"installed":{"client_id":"123.apps.googleusercontent.com","client_secret":"sec-1"}}"#.utf8
+        )
+        let parsedWrapped = try GoogleDriveOAuthClientConfig.parseGoogleCredentialsJSON(wrapped)
+        XCTAssertEqual(parsedWrapped.clientID, "123.apps.googleusercontent.com")
+        XCTAssertEqual(parsedWrapped.clientSecret, "sec-1")
+
+        let flat = Data(#"{"client_id":"456.apps.googleusercontent.com"}"#.utf8)
+        let parsedFlat = try GoogleDriveOAuthClientConfig.parseGoogleCredentialsJSON(flat)
+        XCTAssertEqual(parsedFlat.clientID, "456.apps.googleusercontent.com")
+        XCTAssertEqual(parsedFlat.clientSecret, "")
+
+        let emptyID = Data(#"{"installed":{"client_id":"   "}}"#.utf8)
+        XCTAssertThrowsError(try GoogleDriveOAuthClientConfig.parseGoogleCredentialsJSON(emptyID)) { error in
+            XCTAssertEqual(error as? GoogleDriveAuthError, .invalidClientConfig)
+        }
+    }
+
+    func testPKCEChallengeRFC7636VectorAndAuthorizationURL() throws {
+        // RFC 7636 Appendix B test vector
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+        XCTAssertEqual(
+            GoogleDriveOAuth.pkceChallenge(for: verifier),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        )
+
+        let pair = GoogleDriveOAuth.makePKCEPair()
+        XCTAssertEqual(pair.challenge, GoogleDriveOAuth.pkceChallenge(for: pair.verifier))
+        XCTAssertFalse(pair.verifier.contains("="))
+
+        let url = try GoogleDriveOAuth.authorizationURL(
+            clientID: "client-1",
+            redirectURI: "http://127.0.0.1:54321/oauth2/callback",
+            state: "state-xyz",
+            codeChallenge: pair.challenge
+        )
+        let components = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        let items = Dictionary(
+            uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") }
+        )
+        XCTAssertEqual(items["client_id"], "client-1")
+        XCTAssertEqual(items["redirect_uri"], "http://127.0.0.1:54321/oauth2/callback")
+        XCTAssertEqual(items["response_type"], "code")
+        XCTAssertEqual(items["code_challenge"], pair.challenge)
+        XCTAssertEqual(items["code_challenge_method"], "S256")
+        XCTAssertEqual(items["access_type"], "offline")
+    }
+
+    func testGoogleDriveAuthStorePersistenceAndPermissions() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("folio-auth-store-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = GoogleDriveAuthStore(
+            sessionFileURL: dir.appendingPathComponent("google-drive-auth.json"),
+            clientConfigFileURL: dir.appendingPathComponent("google-drive-client.json")
+        )
+        XCTAssertNil(store.loadSession())
+        XCTAssertNil(store.loadClientConfig())
+
+        let config = GoogleDriveOAuthClientConfig(clientID: "cid", clientSecret: "csec")
+        try store.saveClientConfig(config)
+        XCTAssertEqual(store.loadClientConfig(), config)
+
+        let session = GoogleDriveOAuthSession(
+            clientID: "cid",
+            clientSecret: "csec",
+            accessToken: "acc",
+            refreshToken: "ref",
+            expiresAt: Date(timeIntervalSince1970: 2_000_000_000),
+            accountEmail: "user@example.com"
+        )
+        try store.saveSession(session)
+        XCTAssertEqual(store.loadSession(), session)
+
+        let attrs = try FileManager.default.attributesOfItem(atPath: store.sessionFileURL.path)
+        XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+
+        try store.clearSession()
+        XCTAssertNil(store.loadSession())
+    }
+
+    func testParseShortcutSupportsPDFExportFlags() throws {
+        let doc = try GoogleDrivePreviewTarget.parseShortcut(
+            from: Data(#"{"doc_id":"abc123","resource_key":"rk1"}"#.utf8),
+            fileExtension: "gdoc"
+        )
+        XCTAssertTrue(doc.supportsPDFExport)
+        XCTAssertEqual(doc.docID, "abc123")
+        XCTAssertEqual(doc.resourceKey, "rk1")
+
+        let form = try GoogleDrivePreviewTarget.parseShortcut(
+            from: Data(#"{"doc_id":"abc123"}"#.utf8),
+            fileExtension: "gform"
+        )
+        XCTAssertFalse(form.supportsPDFExport)
+    }
+
+    func testValidAccessTokenRefreshAndPDFExportWithStubbedSession() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("folio-oauth-http-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = GoogleDriveAuthStore(
+            sessionFileURL: dir.appendingPathComponent("google-drive-auth.json"),
+            clientConfigFileURL: dir.appendingPathComponent("google-drive-client.json")
+        )
+        let expiredSession = GoogleDriveOAuthSession(
+            clientID: "cid",
+            clientSecret: "csec",
+            accessToken: "old-token",
+            refreshToken: "refresh-1",
+            expiresAt: Date.distantPast,
+            accountEmail: "user@example.com"
+        )
+        try store.saveSession(expiredSession)
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [StubURLProtocol.self]
+        let stubSession = URLSession(configuration: cfg)
+        defer { StubURLProtocol.setHandler(nil) }
+
+        StubURLProtocol.setHandler { request in
+            let url = request.url!
+            if url.host == "oauth2.googleapis.com" {
+                let body = Data(#"{"access_token":"fresh-token","expires_in":3600}"#.utf8)
+                let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (resp, body)
+            }
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fresh-token")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Goog-Drive-Resource-Keys"), "doc1/rk1")
+            let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (resp, Data("%PDF-1.4\n%%EOF\n".utf8))
+        }
+
+        let token = try await GoogleDriveOAuth.validAccessToken(store: store, urlSession: stubSession)
+        XCTAssertEqual(token, "fresh-token")
+        XCTAssertEqual(store.loadSession()?.accessToken, "fresh-token")
+
+        let pdfData = try await GoogleDriveOAuth.exportPDF(
+            docID: "doc1",
+            resourceKey: "rk1",
+            accessToken: token,
+            urlSession: stubSession
+        )
+        XCTAssertTrue(pdfData.starts(with: Data("%PDF".utf8)))
+
+        StubURLProtocol.setHandler { request in
+            let resp = HTTPURLResponse(url: request.url!, statusCode: 400, httpVersion: nil, headerFields: nil)!
+            return (resp, Data(#"{"error":"invalid_grant"}"#.utf8))
+        }
+        do {
+            _ = try await GoogleDriveOAuth.validAccessToken(store: store, forceRefresh: true, urlSession: stubSession)
+            XCTFail("Expected sessionExpired")
+        } catch let error as GoogleDriveAuthError {
+            XCTAssertEqual(error, .sessionExpired)
+        }
     }
 }

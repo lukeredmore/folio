@@ -35,6 +35,8 @@ extension EditorSettingsView {
 
             remoteMediaAndAuthSection
 
+            googleDriveQuickLookSection
+
             settingsCard(title: "SOFTWARE UPDATES & BUILD") {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {

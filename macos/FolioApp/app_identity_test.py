@@ -98,6 +98,16 @@ class AppIdentityTest(unittest.TestCase):
         )
         self.assertIn(self.bundle_id, shared_prefs)
 
+        rw_paths = entitlements.get(
+            "com.apple.security.temporary-exception.files.home-relative-path.read-write", []
+        )
+        expected_auth_path = (
+            "/Library/Application Support/Folio/QuickLookAuth/"
+            if self.channel == "release"
+            else f"/Library/Application Support/Folio-{self.bundle_id}/QuickLookAuth/"
+        )
+        self.assertIn(expected_auth_path, rw_paths)
+
 
 if __name__ == "__main__":
     (
