@@ -46,6 +46,28 @@ public enum GoogleDrivePreviewError: Error, LocalizedError, Equatable {
     }
 }
 
+public struct ResolvedGoogleDriveShortcut: Equatable, Sendable {
+    public let docID: String?
+    public let resourceKey: String?
+    public let email: String?
+    public let previewURL: URL
+    public let supportsPDFExport: Bool
+
+    public init(
+        docID: String?,
+        resourceKey: String?,
+        email: String?,
+        previewURL: URL,
+        supportsPDFExport: Bool
+    ) {
+        self.docID = docID
+        self.resourceKey = resourceKey
+        self.email = email
+        self.previewURL = previewURL
+        self.supportsPDFExport = supportsPDFExport
+    }
+}
+
 public struct GoogleDrivePreviewTarget: Equatable, Sendable {
     public static let supportedExtensions: Set<String> = [
         "gdoc", "gsheet", "gslides", "gdraw", "gform"
@@ -63,6 +85,13 @@ public struct GoogleDrivePreviewTarget: Equatable, Sendable {
     }
 
     public static func resolvePreviewURL(from data: Data, fileExtension: String) throws -> URL {
+        try parseShortcut(from: data, fileExtension: fileExtension).previewURL
+    }
+
+    public static func parseShortcut(
+        from data: Data,
+        fileExtension: String
+    ) throws -> ResolvedGoogleDriveShortcut {
         let ext = fileExtension.lowercased()
         guard supportedExtensions.contains(ext) else {
             throw GoogleDrivePreviewError.unsupportedFile
@@ -74,6 +103,11 @@ public struct GoogleDrivePreviewTarget: Equatable, Sendable {
         } catch {
             throw GoogleDrivePreviewError.invalidShortcutFormat
         }
+
+        let resourceKey = shortcut.resourceKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanResourceKey = (resourceKey?.isEmpty == false) ? resourceKey : nil
+        let email = shortcut.email?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanEmail = (email?.isEmpty == false) ? email : nil
 
         if let rawDocID = shortcut.docID?.trimmingCharacters(in: .whitespacesAndNewlines),
             !rawDocID.isEmpty
@@ -100,15 +134,19 @@ public struct GoogleDrivePreviewTarget: Equatable, Sendable {
             components.scheme = "https"
             components.host = "docs.google.com"
             components.path = path
-            if let resourceKey = shortcut.resourceKey?.trimmingCharacters(in: .whitespacesAndNewlines),
-                !resourceKey.isEmpty
-            {
-                components.queryItems = [URLQueryItem(name: "resourcekey", value: resourceKey)]
+            if let cleanResourceKey {
+                components.queryItems = [URLQueryItem(name: "resourcekey", value: cleanResourceKey)]
             }
             guard let url = components.url else {
                 throw GoogleDrivePreviewError.invalidPreviewURL
             }
-            return url
+            return ResolvedGoogleDriveShortcut(
+                docID: rawDocID,
+                resourceKey: cleanResourceKey,
+                email: cleanEmail,
+                previewURL: url,
+                supportsPDFExport: ext != "gform"
+            )
         }
 
         if let rawURL = shortcut.url?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -118,7 +156,13 @@ public struct GoogleDrivePreviewTarget: Equatable, Sendable {
             let host = parsed.host?.lowercased(),
             allowedFallbackHosts.contains(host)
         {
-            return parsed
+            return ResolvedGoogleDriveShortcut(
+                docID: nil,
+                resourceKey: cleanResourceKey,
+                email: cleanEmail,
+                previewURL: parsed,
+                supportsPDFExport: false
+            )
         }
 
         throw GoogleDrivePreviewError.invalidPreviewURL

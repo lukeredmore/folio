@@ -1,6 +1,7 @@
 import AppKit
 import FolioEditor
 import FolioModels
+import PDFKit
 import Quartz
 import WebKit
 
@@ -10,6 +11,7 @@ public final class PreviewViewController: NSViewController, QLPreviewingControll
     private var scrollView: NSScrollView?
     private var textView: HybridMarkdownTextView?
     private var webView: WKWebView?
+    private var pdfView: PDFView?
     private var lastStyledViewportWidth: CGFloat = 0
     private var currentDocumentContent: QuickLookDocumentContent?
 
@@ -19,6 +21,7 @@ public final class PreviewViewController: NSViewController, QLPreviewingControll
 
     private var pendingCompletion: ((Error?) -> Void)?
     private var webLoadTimeoutWorkItem: DispatchWorkItem?
+    private var activeDriveTask: Task<Void, Never>?
 
     public override func loadView() {
         let rootView = NSView(frame: NSRect(x: 0, y: 0, width: 820, height: 680))
@@ -95,6 +98,7 @@ public final class PreviewViewController: NSViewController, QLPreviewingControll
         guard preferences.theme.isDark != isDark else { return }
         preferences.theme.isDark = isDark
         applyRootBackgroundColor()
+        pdfView?.backgroundColor = preferences.theme.editorBackgroundNSColor
         if let scrollView, let textView {
             scrollView.backgroundColor = preferences.theme.editorBackgroundNSColor
             textView.backgroundColor = preferences.theme.editorBackgroundNSColor
@@ -118,9 +122,9 @@ public final class PreviewViewController: NSViewController, QLPreviewingControll
             return
         }
 
-        let previewURL: URL
+        let resolved: ResolvedGoogleDriveShortcut
         do {
-            previewURL = try GoogleDrivePreviewTarget.resolvePreviewURL(
+            resolved = try GoogleDrivePreviewTarget.parseShortcut(
                 from: data,
                 fileExtension: url.pathExtension
             )
@@ -130,6 +134,96 @@ public final class PreviewViewController: NSViewController, QLPreviewingControll
             return
         }
 
+        let hostBundleID = FolioPreviewPreferences.hostBundleIdentifier(
+            forExtensionBundleIdentifier: Bundle.main.bundleIdentifier
+        )
+        let authStore = GoogleDriveAuthStore.forIdentity(FolioAppIdentity(bundleIdentifier: hostBundleID))
+
+        if resolved.supportsPDFExport,
+            let docID = resolved.docID,
+            authStore.loadSession() != nil
+        {
+            self.pendingCompletion = handler
+            activeDriveTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.loadAuthenticatedGoogleDrivePDF(
+                    docID: docID,
+                    resourceKey: resolved.resourceKey,
+                    fallbackURL: resolved.previewURL,
+                    authStore: authStore
+                )
+            }
+            return
+        }
+
+        self.pendingCompletion = handler
+        loadGoogleDriveWebPreview(url: resolved.previewURL)
+    }
+
+    private func loadAuthenticatedGoogleDrivePDF(
+        docID: String,
+        resourceKey: String?,
+        fallbackURL: URL,
+        authStore: GoogleDriveAuthStore
+    ) async {
+        do {
+            let pdfData: Data
+            do {
+                let token = try await GoogleDriveOAuth.validAccessToken(store: authStore)
+                pdfData = try await GoogleDriveOAuth.exportPDF(
+                    docID: docID,
+                    resourceKey: resourceKey,
+                    accessToken: token
+                )
+            } catch GoogleDriveAuthError.unauthorized {
+                let refreshedToken = try await GoogleDriveOAuth.validAccessToken(
+                    store: authStore,
+                    forceRefresh: true
+                )
+                pdfData = try await GoogleDriveOAuth.exportPDF(
+                    docID: docID,
+                    resourceKey: resourceKey,
+                    accessToken: refreshedToken
+                )
+            }
+
+            guard !Task.isCancelled else { return }
+            if let document = PDFDocument(data: pdfData) {
+                let pdf = PDFView(frame: view.bounds)
+                pdf.translatesAutoresizingMaskIntoConstraints = false
+                pdf.autoScales = true
+                pdf.displayMode = .singlePageContinuous
+                pdf.displaysPageBreaks = true
+                pdf.backgroundColor = preferences.theme.editorBackgroundNSColor
+                pdf.document = document
+                view.addSubview(pdf)
+                NSLayoutConstraint.activate([
+                    pdf.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                    pdf.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                    pdf.topAnchor.constraint(equalTo: view.topAnchor),
+                    pdf.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+                ])
+                self.pdfView = pdf
+                observeSystemAppearance()
+                finishPendingWebPreview(nil)
+                return
+            }
+        } catch is CancellationError {
+            return
+        } catch GoogleDriveAuthError.sessionExpired {
+            guard !Task.isCancelled else { return }
+            showMessage("Google Drive session expired.\nOpen Folio → Settings → Editor to sign in again.")
+            finishPendingWebPreview(nil)
+            return
+        } catch {
+            // Fall through to public WKWebView preview.
+        }
+
+        guard !Task.isCancelled else { return }
+        loadGoogleDriveWebPreview(url: fallbackURL)
+    }
+
+    private func loadGoogleDriveWebPreview(url previewURL: URL) {
         let config = WKWebViewConfiguration()
         let web = WKWebView(frame: view.bounds, configuration: config)
         web.translatesAutoresizingMaskIntoConstraints = false
@@ -143,7 +237,6 @@ public final class PreviewViewController: NSViewController, QLPreviewingControll
             web.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
         self.webView = web
-        self.pendingCompletion = handler
 
         let timeoutItem = DispatchWorkItem { [weak self] in
             self?.finishPendingWebPreview(nil)
@@ -344,6 +437,8 @@ public final class PreviewViewController: NSViewController, QLPreviewingControll
     }
 
     private func cleanupCurrentPreview() {
+        activeDriveTask?.cancel()
+        activeDriveTask = nil
         webLoadTimeoutWorkItem?.cancel()
         webLoadTimeoutWorkItem = nil
         pendingCompletion = nil
@@ -362,6 +457,8 @@ public final class PreviewViewController: NSViewController, QLPreviewingControll
         scrollView?.removeFromSuperview()
         scrollView = nil
         textView = nil
+        pdfView?.removeFromSuperview()
+        pdfView = nil
         webView?.navigationDelegate = nil
         webView?.removeFromSuperview()
         webView = nil

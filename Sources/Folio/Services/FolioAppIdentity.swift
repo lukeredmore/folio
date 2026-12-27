@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 
 /// Names the state that one build of Folio owns, derived from its bundle ID.
@@ -85,5 +86,28 @@ public struct FolioAppIdentity: Equatable, Sendable {
         in temporaryDirectory: URL = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
     ) -> String {
         sshControlSocketDirectory(in: temporaryDirectory).appendingPathComponent("\(hash).sock").path
+    }
+
+    public static func realUserHomeDirectoryURL() -> URL {
+        if let pwDir = getpwuid(getuid())?.pointee.pw_dir {
+            return URL(fileURLWithPath: String(cString: pwDir), isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+    }
+
+    public static func realApplicationSupportDirectoryURL() -> URL {
+        realUserHomeDirectoryURL().appendingPathComponent("Library/Application Support", isDirectory: true)
+    }
+
+    public func quickLookAuthDirectoryURL(in applicationSupport: URL) -> URL {
+        applicationSupportDirectory(in: applicationSupport).appendingPathComponent("QuickLookAuth", isDirectory: true)
+    }
+
+    public func googleDriveAuthFileURL(in applicationSupport: URL) -> URL {
+        quickLookAuthDirectoryURL(in: applicationSupport).appendingPathComponent("google-drive-auth.json", isDirectory: false)
+    }
+
+    public func googleDriveClientConfigFileURL(in applicationSupport: URL) -> URL {
+        quickLookAuthDirectoryURL(in: applicationSupport).appendingPathComponent("google-drive-client.json", isDirectory: false)
     }
 }
