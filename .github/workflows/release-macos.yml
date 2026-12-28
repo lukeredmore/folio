@@ -18,15 +18,26 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_target' }}
 
 jobs:
-  test:
-    name: Run Workspace Tests & Hygiene Checks
+  build-and-test:
+    name: Test & Build macOS Artifacts
     if: github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: macos-26
+    outputs:
+      version: ${{ steps.dmg_meta.outputs.version }}
+      build_number: ${{ steps.dmg_meta.outputs.build_number }}
+      commit_sha: ${{ steps.dmg_meta.outputs.commit_sha }}
+      engine_version: ${{ steps.dmg_meta.outputs.engine_version }}
+      dmg_sha256: ${{ steps.dmg_meta.outputs.dmg_sha256 }}
+      folio_graph_hash: ${{ steps.graph.outputs.hash }}
+      commit_msg: ${{ steps.dmg_meta.outputs.commit_msg }}
+      extension_version: ${{ steps.zed_meta.outputs.extension_version }}
+      extension_sha256: ${{ steps.zed_meta.outputs.extension_sha256 }}
     steps:
-      - name: Checkout repository
+      - name: Checkout repository (full history for commit count build number)
         uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
 
       - name: Select Xcode 26+ & configure Bazel CI profile
         run: |
@@ -47,88 +58,43 @@ jobs:
           restore-keys: |
             bazel-repo-macos26-${{ runner.os }}-
 
-      - name: Restore Bazel modular disk cache (test)
-        id: bazel_test_cache
+      - name: Restore Bazel modular disk cache
+        id: bazel_disk_cache
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/bazel-disk
-          key: bazel-test-disk-macos26-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock', 'Cargo.lock') }}-${{ hashFiles('core/**/*.rs', 'zed/**/*.rs', 'Sources/**/*.swift', 'Tests/**/*.swift', 'macos/**', 'tools/**', 'tst/specs/**/*.json', '**/BUILD.bazel', '.bazelrc', '.swift-format') }}
+          key: bazel-disk-macos26-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock', 'Cargo.lock') }}-${{ hashFiles('core/**/*.rs', 'zed/**/*.rs', 'Sources/**/*.swift', 'Tests/**/*.swift', 'macos/**', 'tools/**', 'tst/specs/**/*.json', '**/BUILD.bazel', '.bazelrc', '.swift-format') }}
           restore-keys: |
+            bazel-disk-macos26-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock', 'Cargo.lock') }}-
+            bazel-disk-macos26-${{ runner.os }}-
             bazel-test-disk-macos26-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock', 'Cargo.lock') }}-
             bazel-test-disk-macos26-${{ runner.os }}-
 
       - name: Run all tests, lints, and format checks
         run: bazel test //...
 
-      - name: Save Bazel repository cache
-        if: always() && steps.bazel_repo_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: ~/.cache/bazel-repo
-          key: ${{ steps.bazel_repo_cache.outputs.cache-primary-key }}
-
-      - name: Save Bazel modular disk cache (test)
-        if: always() && steps.bazel_test_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: ~/.cache/bazel-disk
-          key: ${{ steps.bazel_test_cache.outputs.cache-primary-key }}
-
-      - name: Prune superseded Bazel repo & test caches
-        if: always() && (steps.bazel_repo_cache.outputs.cache-hit != 'true' || steps.bazel_test_cache.outputs.cache-hit != 'true')
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Build, check, and package folio-markdown-outline.tar.gz
+        id: zed_meta
         run: |
-          for id in $(gh cache list --repo "${{ github.repository }}" --limit 100 --json id,key,createdAt \
-            --jq '[.[] | select(.key | startswith("bazel-repo-macos26-"))] | sort_by(.createdAt) | reverse | .[1:] | .[].id' 2>/dev/null || true); do
-            gh cache delete "$id" --repo "${{ github.repository }}" || true
-          done
-          for id in $(gh cache list --repo "${{ github.repository }}" --limit 100 --json id,key,createdAt \
-            --jq '[.[] | select(.key | startswith("bazel-test-disk-macos26-"))] | sort_by(.createdAt) | reverse | .[2:] | .[].id' 2>/dev/null || true); do
-            gh cache delete "$id" --repo "${{ github.repository }}" || true
-          done
-          for id in $(gh cache list --repo "${{ github.repository }}" --limit 100 --json id,key \
-            --jq '[.[] | select(.key | startswith("bazel-test-macos26-"))] | .[].id' 2>/dev/null || true); do
-            gh cache delete "$id" --repo "${{ github.repository }}" || true
-          done
+          bazel test --config=release //zed/folio_zed_extension:archive_test
+          bazel build --config=release //zed/folio_zed_extension:archive
+          cp "$(bazel cquery --config=release --output=files //zed/folio_zed_extension:archive)" folio-markdown-outline.tar.gz
+          chmod u+w folio-markdown-outline.tar.gz
+          EXT_VERSION=$(tar -xOzf folio-markdown-outline.tar.gz extension.toml | awk -F'"' '/^version[[:space:]]*=/ { print $2; exit }')
+          EXT_SHA256=$(shasum -a 256 folio-markdown-outline.tar.gz | awk '{print $1}')
+          echo "extension_version=$EXT_VERSION" >> "$GITHUB_OUTPUT"
+          echo "extension_sha256=$EXT_SHA256" >> "$GITHUB_OUTPUT"
 
-  build-folio-dmg:
-    name: Build & Package Folio.dmg
-    if: github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: macos-26
-    outputs:
-      version: ${{ steps.meta.outputs.version }}
-      build_number: ${{ steps.meta.outputs.build_number }}
-      commit_sha: ${{ steps.meta.outputs.commit_sha }}
-      engine_version: ${{ steps.meta.outputs.engine_version }}
-      dmg_sha256: ${{ steps.meta.outputs.dmg_sha256 }}
-      folio_graph_hash: ${{ steps.graph.outputs.hash }}
-      commit_msg: ${{ steps.meta.outputs.commit_msg }}
-    steps:
-      - name: Checkout repository (full history for commit count build number)
-        uses: actions/checkout@v7
+      - name: Upload folio-markdown-outline.tar.gz artifact
+        uses: actions/upload-artifact@v7
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 0
+          name: folio-markdown-outline.tar.gz
+          path: folio-markdown-outline.tar.gz
+          retention-days: 14
 
-      - name: Restore Bazel repository cache
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.cache/bazel-repo
-          key: bazel-repo-macos26-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock', 'Cargo.lock') }}
-          restore-keys: |
-            bazel-repo-macos26-${{ runner.os }}-
-
-      - name: Select Xcode 26+ & compute the Folio.app input hash
+      - name: Compute the Folio.app input hash
         id: graph
         run: |
-          XCODE26="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
-          if [[ -n "$XCODE26" ]]; then
-            sudo xcode-select -s "$XCODE26/Contents/Developer"
-          fi
-          xcodebuild -version
-          swiftc --version
-          echo "common --config=ci" >> ~/.bazelrc
           bazel build --config=release //macos/FolioApp:FolioApp_input_hash
           GRAPH_HASH="$(cat "$(bazel cquery --config=release --output=files //macos/FolioApp:FolioApp_input_hash)")"
           echo "Computed //macos/FolioApp:FolioApp_input_hash: $GRAPH_HASH"
@@ -215,16 +181,6 @@ jobs:
           fi
           echo "reused=false" >> "$GITHUB_OUTPUT"
 
-      - name: Cache Bazel modular disk cache (opt)
-        if: (steps.dmg_cache.outputs.cache-hit != 'true' || steps.validate_cache.outputs.valid != 'true') && steps.reuse_release.outputs.reused != 'true'
-        uses: actions/cache@v6
-        with:
-          path: ~/.cache/bazel-disk
-          key: bazel-opt-disk-macos26-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock', 'Cargo.lock') }}-${{ steps.graph.outputs.hash }}
-          restore-keys: |
-            bazel-opt-disk-macos26-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock', 'Cargo.lock') }}-
-            bazel-opt-disk-macos26-${{ runner.os }}-
-
       - name: Import Apple signing certificate (if configured in Secrets)
         id: codesign
         if: (steps.dmg_cache.outputs.cache-hit != 'true' || steps.validate_cache.outputs.valid != 'true') && steps.reuse_release.outputs.reused != 'true'
@@ -300,23 +256,11 @@ jobs:
             --wait
           xcrun stapler staple Folio.dmg
 
-      - name: Clean up temporary signing keychain & superseded caches
+      - name: Clean up temporary signing keychain
         if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           rm -f "$RUNNER_TEMP/certificate.p12"
           security delete-keychain "$RUNNER_TEMP/folio-signing.keychain-db" 2>/dev/null || true
-          for prefix in "bazel-opt-disk-macos26-" "folio-dmg-artifact-macos26-"; do
-            for id in $(gh cache list --repo "${{ github.repository }}" --limit 100 --json id,key,createdAt \
-              --jq "[.[] | select(.key | startswith(\"$prefix\"))] | sort_by(.createdAt) | reverse | .[2:] | .[].id" 2>/dev/null || true); do
-              gh cache delete "$id" --repo "${{ github.repository }}" || true
-            done
-          done
-          for id in $(gh cache list --repo "${{ github.repository }}" --limit 100 --json id,key \
-            --jq '[.[] | select(.key | startswith("bazel-opt-macos26-"))] | .[].id' 2>/dev/null || true); do
-            gh cache delete "$id" --repo "${{ github.repository }}" || true
-          done
 
       - name: Upload Folio.dmg artifact
         uses: actions/upload-artifact@v7
@@ -326,7 +270,7 @@ jobs:
           retention-days: 14
 
       - name: Read build metadata from Folio.dmg
-        id: meta
+        id: dmg_meta
         run: |
           MOUNT_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/folio-dmg-meta.XXXXXX")"
           MOUNTED=0
@@ -374,81 +318,48 @@ jobs:
           echo "dmg_sha256=$SHA256" >> "$GITHUB_OUTPUT"
           echo "commit_msg=$COMMIT_MSG" >> "$GITHUB_OUTPUT"
 
-  build-zed-extension:
-    name: Build & Package Folio Zed Extension (wasm32-wasip2)
-    if: github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: macos-26
-    outputs:
-      extension_version: ${{ steps.meta.outputs.extension_version }}
-      extension_sha256: ${{ steps.meta.outputs.extension_sha256 }}
-    steps:
-      - name: Checkout repository (full history for commit count build number)
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 0
-
-      - name: Configure Bazel CI profile
-        run: echo "common --config=ci" >> ~/.bazelrc
-
-      - name: Restore Bazel repository cache
-        uses: actions/cache/restore@v6
+      - name: Save Bazel repository cache
+        if: always() && steps.bazel_repo_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
         with:
           path: ~/.cache/bazel-repo
-          key: bazel-repo-macos26-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock', 'Cargo.lock') }}
-          restore-keys: |
-            bazel-repo-macos26-${{ runner.os }}-
+          key: ${{ steps.bazel_repo_cache.outputs.cache-primary-key }}
 
-      - name: Cache Bazel modular disk cache (zed extension)
-        uses: actions/cache@v6
+      - name: Save Bazel modular disk cache
+        if: always() && steps.bazel_disk_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
         with:
           path: ~/.cache/bazel-disk
-          key: bazel-zed-ext-disk-macos26-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock', 'Cargo.lock') }}-${{ hashFiles('core/**/*.rs', 'zed/**/*.rs') }}
-          restore-keys: |
-            bazel-zed-ext-disk-macos26-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock', 'Cargo.lock') }}-
-            bazel-zed-ext-disk-macos26-${{ runner.os }}-
+          key: ${{ steps.bazel_disk_cache.outputs.cache-primary-key }}
 
-      - name: Build, check, and package folio-markdown-outline.tar.gz
-        id: meta
-        run: |
-          bazel test --config=release //zed/folio_zed_extension:archive_test
-          bazel build --config=release //zed/folio_zed_extension:archive
-          cp "$(bazel cquery --config=release --output=files //zed/folio_zed_extension:archive)" folio-markdown-outline.tar.gz
-          chmod u+w folio-markdown-outline.tar.gz
-          EXT_VERSION=$(tar -xOzf folio-markdown-outline.tar.gz extension.toml | awk -F'"' '/^version[[:space:]]*=/ { print $2; exit }')
-          EXT_SHA256=$(shasum -a 256 folio-markdown-outline.tar.gz | awk '{print $1}')
-          echo "extension_version=$EXT_VERSION" >> "$GITHUB_OUTPUT"
-          echo "extension_sha256=$EXT_SHA256" >> "$GITHUB_OUTPUT"
-
-      - name: Prune superseded Zed extension caches
+      - name: Prune superseded Bazel & DMG caches
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           for id in $(gh cache list --repo "${{ github.repository }}" --limit 100 --json id,key,createdAt \
-            --jq '[.[] | select(.key | startswith("bazel-zed-ext-disk-macos26-"))] | sort_by(.createdAt) | reverse | .[2:] | .[].id' 2>/dev/null || true); do
+            --jq '[.[] | select(.key | startswith("bazel-repo-macos26-"))] | sort_by(.createdAt) | reverse | .[1:] | .[].id' 2>/dev/null || true); do
             gh cache delete "$id" --repo "${{ github.repository }}" || true
           done
-          for id in $(gh cache list --repo "${{ github.repository }}" --limit 100 --json id,key \
-            --jq '[.[] | select(.key | startswith("bazel-zed-ext-macos26-"))] | .[].id' 2>/dev/null || true); do
-            gh cache delete "$id" --repo "${{ github.repository }}" || true
+          for prefix in "bazel-disk-macos26-" "folio-dmg-artifact-macos26-"; do
+            for id in $(gh cache list --repo "${{ github.repository }}" --limit 100 --json id,key,createdAt \
+              --jq "[.[] | select(.key | startswith(\"$prefix\"))] | sort_by(.createdAt) | reverse | .[2:] | .[].id" 2>/dev/null || true); do
+              gh cache delete "$id" --repo "${{ github.repository }}" || true
+            done
           done
-
-      - name: Upload folio-markdown-outline.tar.gz artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: folio-markdown-outline.tar.gz
-          path: folio-markdown-outline.tar.gz
-          retention-days: 14
+          for prefix in "bazel-test-disk-macos26-" "bazel-opt-disk-macos26-" "bazel-zed-ext-disk-macos26-" "bazel-test-macos26-" "bazel-opt-macos26-" "bazel-zed-ext-macos26-"; do
+            for id in $(gh cache list --repo "${{ github.repository }}" --limit 100 --json id,key \
+              --jq "[.[] | select(.key | startswith(\"$prefix\"))] | .[].id" 2>/dev/null || true); do
+              gh cache delete "$id" --repo "${{ github.repository }}" || true
+            done
+          done
 
   release:
     name: Update Rolling GitHub Release
     permissions:
       contents: write
     needs:
-      - test
-      - build-folio-dmg
-      - build-zed-extension
+      - build-and-test
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
@@ -463,15 +374,15 @@ jobs:
       - name: Update rolling 'latest' GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.build-folio-dmg.outputs.version }}
-          BUILD_NUM: ${{ needs.build-folio-dmg.outputs.build_number }}
-          SHA: ${{ needs.build-folio-dmg.outputs.commit_sha }}
-          ENGINE_VER: ${{ needs.build-folio-dmg.outputs.engine_version }}
-          DMG_SHA256: ${{ needs.build-folio-dmg.outputs.dmg_sha256 }}
-          FOLIO_GRAPH_HASH: ${{ needs.build-folio-dmg.outputs.folio_graph_hash }}
-          EXT_VERSION: ${{ needs.build-zed-extension.outputs.extension_version }}
-          EXT_SHA256: ${{ needs.build-zed-extension.outputs.extension_sha256 }}
-          COMMIT_MSG: ${{ needs.build-folio-dmg.outputs.commit_msg }}
+          VERSION: ${{ needs.build-and-test.outputs.version }}
+          BUILD_NUM: ${{ needs.build-and-test.outputs.build_number }}
+          SHA: ${{ needs.build-and-test.outputs.commit_sha }}
+          ENGINE_VER: ${{ needs.build-and-test.outputs.engine_version }}
+          DMG_SHA256: ${{ needs.build-and-test.outputs.dmg_sha256 }}
+          FOLIO_GRAPH_HASH: ${{ needs.build-and-test.outputs.folio_graph_hash }}
+          EXT_VERSION: ${{ needs.build-and-test.outputs.extension_version }}
+          EXT_SHA256: ${{ needs.build-and-test.outputs.extension_sha256 }}
+          COMMIT_MSG: ${{ needs.build-and-test.outputs.commit_msg }}
         run: |
           VERSIONED_DMG="Folio-${BUILD_NUM}.dmg"
           cp -f Folio.dmg "$VERSIONED_DMG"
