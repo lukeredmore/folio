@@ -22,6 +22,7 @@ public final class PreviewViewController: NSViewController, QLPreviewingControll
     private var pendingCompletion: ((Error?) -> Void)?
     private var webLoadTimeoutWorkItem: DispatchWorkItem?
     private var activeDriveTask: Task<Void, Never>?
+    private var driveTransport: WebKitHTTPTransport?
 
     public override func loadView() {
         let rootView = NSView(frame: NSRect(x: 0, y: 0, width: 820, height: 680))
@@ -166,24 +167,39 @@ public final class PreviewViewController: NSViewController, QLPreviewingControll
         fallbackURL: URL,
         authStore: GoogleDriveAuthStore
     ) async {
+        let transport = WebKitHTTPTransport()
+        self.driveTransport = transport
+        defer {
+            transport.invalidate()
+            if self.driveTransport === transport {
+                self.driveTransport = nil
+            }
+        }
+
         do {
             let pdfData: Data
             do {
-                let token = try await GoogleDriveOAuth.validAccessToken(store: authStore)
+                let token = try await GoogleDriveOAuth.validAccessToken(
+                    store: authStore,
+                    transport: transport
+                )
                 pdfData = try await GoogleDriveOAuth.exportPDF(
                     docID: docID,
                     resourceKey: resourceKey,
-                    accessToken: token
+                    accessToken: token,
+                    transport: transport
                 )
             } catch GoogleDriveAuthError.unauthorized {
                 let refreshedToken = try await GoogleDriveOAuth.validAccessToken(
                     store: authStore,
-                    forceRefresh: true
+                    forceRefresh: true,
+                    transport: transport
                 )
                 pdfData = try await GoogleDriveOAuth.exportPDF(
                     docID: docID,
                     resourceKey: resourceKey,
-                    accessToken: refreshedToken
+                    accessToken: refreshedToken,
+                    transport: transport
                 )
             }
 
@@ -439,6 +455,8 @@ public final class PreviewViewController: NSViewController, QLPreviewingControll
     private func cleanupCurrentPreview() {
         activeDriveTask?.cancel()
         activeDriveTask = nil
+        driveTransport?.invalidate()
+        driveTransport = nil
         webLoadTimeoutWorkItem?.cancel()
         webLoadTimeoutWorkItem = nil
         pendingCompletion = nil
