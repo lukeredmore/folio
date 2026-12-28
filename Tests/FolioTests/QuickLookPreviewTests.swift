@@ -377,4 +377,45 @@ final class QuickLookPreviewTests: XCTestCase {
             XCTAssertEqual(error, .sessionExpired)
         }
     }
+
+    func testCustomHTTPTransportTokenRefreshAndPDFExport() async throws {
+        struct StubTransport: GoogleDriveHTTPTransport {
+            func send(_ request: URLRequest) async throws -> (Data, Int) {
+                if request.url?.host == "oauth2.googleapis.com" {
+                    return (Data(#"{"access_token":"wk-token","expires_in":3600}"#.utf8), 200)
+                }
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer wk-token")
+                return (Data("%PDF-1.7\n%%EOF\n".utf8), 200)
+            }
+        }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("folio-oauth-transport-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = GoogleDriveAuthStore(
+            sessionFileURL: dir.appendingPathComponent("google-drive-auth.json"),
+            clientConfigFileURL: dir.appendingPathComponent("google-drive-client.json")
+        )
+        try store.saveSession(
+            GoogleDriveOAuthSession(
+                clientID: "cid",
+                clientSecret: "csec",
+                accessToken: "stale",
+                refreshToken: "ref-1",
+                expiresAt: Date.distantPast
+            )
+        )
+
+        let transport = StubTransport()
+        let token = try await GoogleDriveOAuth.validAccessToken(store: store, transport: transport)
+        XCTAssertEqual(token, "wk-token")
+        let pdf = try await GoogleDriveOAuth.exportPDF(
+            docID: "doc-wk",
+            resourceKey: nil,
+            accessToken: token,
+            transport: transport
+        )
+        XCTAssertTrue(pdf.starts(with: Data("%PDF-1.7".utf8)))
+    }
 }

@@ -2,6 +2,26 @@ import CryptoKit
 import Foundation
 import Security
 
+public protocol GoogleDriveHTTPTransport: Sendable {
+    func send(_ request: URLRequest) async throws -> (Data, Int)
+}
+
+public struct URLSessionGoogleDriveTransport: GoogleDriveHTTPTransport {
+    private let urlSession: URLSession
+
+    public init(urlSession: URLSession = .shared) {
+        self.urlSession = urlSession
+    }
+
+    public func send(_ request: URLRequest) async throws -> (Data, Int) {
+        let (data, response) = try await urlSession.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw GoogleDriveAuthError.exportFailed(0, "Non-HTTP response.")
+        }
+        return (data, http.statusCode)
+    }
+}
+
 public struct GoogleDriveOAuthClientConfig: Codable, Equatable, Sendable {
     public var clientID: String
     public var clientSecret: String
@@ -267,6 +287,7 @@ public enum GoogleDriveOAuth {
         codeVerifier: String,
         client: GoogleDriveOAuthClientConfig,
         urlSession: URLSession = .shared,
+        transport: (any GoogleDriveHTTPTransport)? = nil,
         now: Date = Date()
     ) async throws -> GoogleDriveOAuthSession {
         var params: [(String, String)] = [
@@ -280,13 +301,14 @@ public enum GoogleDriveOAuth {
             params.append(("client_secret", client.clientSecret))
         }
 
-        let tokenResponse = try await requestToken(params: params, urlSession: urlSession)
+        let resolvedTransport = transport ?? URLSessionGoogleDriveTransport(urlSession: urlSession)
+        let tokenResponse = try await requestToken(params: params, transport: resolvedTransport)
         guard let refreshToken = tokenResponse.refreshToken, !refreshToken.isEmpty else {
             throw GoogleDriveAuthError.tokenRequestFailed("Missing refresh_token from Google OAuth response.")
         }
 
         let expiresIn = TimeInterval(max(60, tokenResponse.expiresIn ?? 3600))
-        let email = await fetchUserEmail(accessToken: tokenResponse.accessToken, urlSession: urlSession)
+        let email = await fetchUserEmail(accessToken: tokenResponse.accessToken, transport: resolvedTransport)
         return GoogleDriveOAuthSession(
             clientID: client.clientID,
             clientSecret: client.clientSecret,
@@ -301,6 +323,7 @@ public enum GoogleDriveOAuth {
         store: GoogleDriveAuthStore,
         forceRefresh: Bool = false,
         urlSession: URLSession = .shared,
+        transport: (any GoogleDriveHTTPTransport)? = nil,
         now: Date = Date()
     ) async throws -> String {
         guard let session = store.loadSession() else {
@@ -322,7 +345,8 @@ public enum GoogleDriveOAuth {
             params.append(("client_secret", session.clientSecret))
         }
 
-        let tokenResponse = try await requestToken(params: params, urlSession: urlSession)
+        let resolvedTransport = transport ?? URLSessionGoogleDriveTransport(urlSession: urlSession)
+        let tokenResponse = try await requestToken(params: params, transport: resolvedTransport)
         let expiresIn = TimeInterval(max(60, tokenResponse.expiresIn ?? 3600))
         let updated = GoogleDriveOAuthSession(
             clientID: session.clientID,
@@ -340,7 +364,8 @@ public enum GoogleDriveOAuth {
         docID: String,
         resourceKey: String?,
         accessToken: String,
-        urlSession: URLSession = .shared
+        urlSession: URLSession = .shared,
+        transport: (any GoogleDriveHTTPTransport)? = nil
     ) async throws -> Data {
         var components = URLComponents()
         components.scheme = "https"
@@ -358,16 +383,14 @@ public enum GoogleDriveOAuth {
             request.setValue("\(docID)/\(rk)", forHTTPHeaderField: "X-Goog-Drive-Resource-Keys")
         }
 
-        let (data, response) = try await urlSession.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw GoogleDriveAuthError.exportFailed(0, "Non-HTTP response.")
-        }
-        if http.statusCode == 401 {
+        let resolvedTransport = transport ?? URLSessionGoogleDriveTransport(urlSession: urlSession)
+        let (data, statusCode) = try await resolvedTransport.send(request)
+        if statusCode == 401 {
             throw GoogleDriveAuthError.unauthorized
         }
-        guard http.statusCode == 200 else {
+        guard statusCode == 200 else {
             let snippet = String(data: data.prefix(240), encoding: .utf8) ?? ""
-            throw GoogleDriveAuthError.exportFailed(http.statusCode, snippet)
+            throw GoogleDriveAuthError.exportFailed(statusCode, snippet)
         }
         guard data.starts(with: Data("%PDF".utf8)) else {
             throw GoogleDriveAuthError.invalidPDFResponse
@@ -401,7 +424,7 @@ public enum GoogleDriveOAuth {
 
     private static func requestToken(
         params: [(String, String)],
-        urlSession: URLSession
+        transport: any GoogleDriveHTTPTransport
     ) async throws -> TokenResponse {
         guard let url = URL(string: tokenEndpoint) else {
             throw GoogleDriveAuthError.tokenRequestFailed("Invalid token endpoint.")
@@ -411,8 +434,7 @@ public enum GoogleDriveOAuth {
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.httpBody = formURLEncodedBody(params)
 
-        let (data, response) = try await urlSession.data(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let (data, status) = try await transport.send(request)
         if status == 200, let decoded = try? JSONDecoder().decode(TokenResponse.self, from: data), !decoded.accessToken.isEmpty {
             return decoded
         }
@@ -427,15 +449,15 @@ public enum GoogleDriveOAuth {
         throw GoogleDriveAuthError.tokenRequestFailed("HTTP \(status)")
     }
 
-    private static func fetchUserEmail(accessToken: String, urlSession: URLSession) async -> String? {
+    private static func fetchUserEmail(accessToken: String, transport: any GoogleDriveHTTPTransport) async -> String? {
         struct UserInfo: Decodable {
             let email: String?
         }
         guard let url = URL(string: userInfoEndpoint) else { return nil }
         var request = URLRequest(url: url)
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-        guard let (data, response) = try? await urlSession.data(for: request),
-            (response as? HTTPURLResponse)?.statusCode == 200,
+        guard let (data, status) = try? await transport.send(request),
+            status == 200,
             let info = try? JSONDecoder().decode(UserInfo.self, from: data)
         else {
             return nil
